@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1760" height="1040" viewBox="0 0 1760 1040" font-family="Microsoft YaHei, PingFang SC, sans-serif">
+  <rect width="1760" height="1040" fill="#f5f7fb"/>
+
+  <text x="40" y="46" font-size="30" font-weight="700" fill="#1c2430">HC10pro 手持地面站 — 面板标识与小车控制对照图</text>
+  <text x="40" y="78" font-size="15" fill="#5b6678">布局按《HC10pro 手持地面站用户手册 V1.1》面板图绘制（正面视角）。使用前先在小车信息 → 输入设备（实体遥控器）选择 HC10pro 并连接，再勾选“接管”。</text>
+
+  <!-- ===== 遥控器机身 ===== -->
+  <rect x="320" y="130" width="1120" height="760" rx="44" fill="#e8ecf3" stroke="#3a4658" stroke-width="3"/>
+
+  <!-- 顶部后沿三档开关 SC / SD -->
+  <rect x="660" y="112" width="44" height="24" rx="5" fill="#e2e6ee" stroke="#8a94a6"/>
+  <line x1="682" y1="116" x2="682" y2="132" stroke="#8a94a6" stroke-width="4"/>
+  <text x="714" y="129" font-size="13" fill="#7a8598">SC 三档（未绑定）</text>
+  <rect x="1056" y="112" width="44" height="24" rx="5" fill="#e2e6ee" stroke="#8a94a6"/>
+  <line x1="1078" y1="116" x2="1078" y2="132" stroke="#8a94a6" stroke-width="4"/>
+  <text x="1110" y="129" font-size="13" fill="#7a8598">SD 三档（未绑定）</text>
+
+  <!-- 侧面拨轮 LC / RC -->
+  <rect x="297" y="170" width="26" height="56" rx="8" fill="#e2e6ee" stroke="#8a94a6"/>
+  <line x1="303" y1="180" x2="303" y2="216" stroke="#b6bfcc" stroke-width="2"/>
+  <line x1="310" y1="180" x2="310" y2="216" stroke="#b6bfcc" stroke-width="2"/>
+  <line x1="317" y1="180" x2="317" y2="216" stroke="#b6bfcc" stroke-width="2"/>
+  <text x="310" y="250" font-size="13" fill="#7a8598" text-anchor="middle">LC</text>
+
+  <rect x="1437" y="170" width="26" height="56" rx="8" fill="#e2e6ee" stroke="#8a94a6"/>
+  <line x1="1443" y1="180" x2="1443" y2="216" stroke="#b6bfcc" stroke-width="2"/>
+  <line x1="1450" y1="180" x2="1450" y2="216" stroke="#b6bfcc" stroke-width="2"/>
+  <line x1="1457" y1="180" x2="1457" y2="216" stroke="#b6bfcc" stroke-width="2"/>
+  <text x="1450" y="250" font-size="13" fill="#7a8598" text-anchor="middle">RC</text>
+
+  <!-- 下屏 -->
+  <rect x="585" y="270" width="510" height="300" rx="18" fill="#ffffff" stroke="#9aa6b8" stroke-width="2"/>
+  <text x="840" y="408" font-size="22" font-weight="700" fill="#5b6678" text-anchor="middle">下屏</text>
+  <text x="840" y="440" font-size="15" fill="#7a8598" text-anchor="middle">Workbench 操作界面</text>
+  <text x="840" y="850" font-size="13" fill="#8a94a6" text-anchor="middle">底部：信号强度灯 / 电量灯 / Type-C 充电口（非控制通道）</text>
+
+  <!-- ===== 左侧顶部：SA 三档开关、LS 旋钮 ===== -->
+  <rect x="346" y="160" width="38" height="64" rx="6" fill="#e2e6ee" stroke="#8a94a6"/>
+  <line x1="365" y1="170" x2="365" y2="214" stroke="#8a94a6" stroke-width="4"/>
+  <circle cx="365" cy="188" r="7" fill="#ffffff" stroke="#8a94a6" stroke-width="2"/>
+  <text x="365" y="248" font-size="13" font-weight="700" fill="#7a8598" text-anchor="middle">SA</text>
+
+  <circle cx="450" cy="182" r="22" fill="#e2e6ee" stroke="#8a94a6"/>
+  <text x="450" y="187" font-size="13" font-weight="700" fill="#7a8598" text-anchor="middle">LS</text>
+  <text x="450" y="222" font-size="11" fill="#8a94a6" text-anchor="middle">左旋钮</text>
+
+  <!-- ===== 左主摇杆 ===== -->
+  <text x="455" y="264" font-size="13" font-weight="700" fill="#1f4f9c" text-anchor="middle">T1 ↑↓</text>
+  <circle cx="455" cy="340" r="62" fill="#dbe9ff" stroke="#4a86e8" stroke-width="3"/>
+  <circle cx="455" cy="340" r="44" fill="none" stroke="#9dbcf3" stroke-width="1.5"/>
+  <text x="455" y="305" font-size="15" fill="#1f4f9c" text-anchor="middle">▲</text>
+  <text x="455" y="384" font-size="15" fill="#1f4f9c" text-anchor="middle">▼</text>
+  <text x="412" y="346" font-size="15" fill="#1f4f9c" text-anchor="middle">◀</text>
+  <text x="498" y="346" font-size="15" fill="#1f4f9c" text-anchor="middle">▶</text>
+  <circle cx="455" cy="340" r="12" fill="#ffffff" stroke="#4a86e8" stroke-width="2"/>
+  <text x="525" y="345" font-size="13" font-weight="700" fill="#1f4f9c">T2 ◀▶</text>
+  <text x="455" y="422" font-size="14" font-weight="700" fill="#2d3a4e" text-anchor="middle">左主摇杆</text>
+
+  <!-- ===== 左副摇杆 ===== -->
+  <text x="455" y="438" font-size="12" fill="#7a8598" text-anchor="middle">T5 ↑↓</text>
+  <circle cx="455" cy="470" r="26" fill="#1f2630" stroke="#0f1319"/>
+  <circle cx="455" cy="470" r="16" fill="#2c3442"/>
+  <text x="505" y="475" font-size="13" font-weight="700" fill="#1f4f9c">T6 ◀▶</text>
+  <text x="455" y="512" font-size="13" font-weight="700" fill="#2d3a4e" text-anchor="middle">左副摇杆</text>
+
+  <!-- ===== 左按键列 L1-L4 ===== -->
+  <rect x="424" y="540" width="96" height="36" rx="7" fill="#dbe9ff" stroke="#4a86e8"/>
+  <text x="472" y="564" font-size="14" font-weight="700" fill="#1f4f9c" text-anchor="middle">L1 使能</text>
+  <rect x="424" y="584" width="96" height="36" rx="7" fill="#ffe1dd" stroke="#d9453a"/>
+  <text x="472" y="608" font-size="14" font-weight="700" fill="#a3261d" text-anchor="middle">L2 急停</text>
+  <rect x="424" y="628" width="96" height="36" rx="7" fill="#dbe9ff" stroke="#4a86e8"/>
+  <text x="472" y="652" font-size="14" font-weight="700" fill="#1f4f9c" text-anchor="middle">L3 返航</text>
+  <rect x="424" y="672" width="96" height="36" rx="7" fill="#e2e6ee" stroke="#8a94a6"/>
+  <text x="472" y="696" font-size="14" font-weight="700" fill="#7a8598" text-anchor="middle">L4 —</text>
+
+  <!-- 电源键 -->
+  <circle cx="472" cy="752" r="22" fill="#ffffff" stroke="#8a94a6" stroke-width="2"/>
+  <circle cx="472" cy="753" r="8" fill="none" stroke="#7a8598" stroke-width="2.5" stroke-dasharray="42 12" transform="rotate(-50 472 753)"/>
+  <line x1="472" y1="742" x2="472" y2="754" stroke="#7a8598" stroke-width="2.5"/>
+  <text x="472" y="796" font-size="12" fill="#7a8598" text-anchor="middle">电源键</text>
+
+  <!-- ===== 右侧顶部：SB 三档开关、RS 旋钮 ===== -->
+  <rect x="1376" y="160" width="38" height="64" rx="6" fill="#e2e6ee" stroke="#8a94a6"/>
+  <line x1="1395" y1="170" x2="1395" y2="214" stroke="#8a94a6" stroke-width="4"/>
+  <circle cx="1395" cy="188" r="7" fill="#ffffff" stroke="#8a94a6" stroke-width="2"/>
+  <text x="1395" y="248" font-size="13" font-weight="700" fill="#7a8598" text-anchor="middle">SB</text>
+
+  <circle cx="1310" cy="182" r="22" fill="#e2e6ee" stroke="#8a94a6"/>
+  <text x="1310" y="187" font-size="13" font-weight="700" fill="#7a8598" text-anchor="middle">RS</text>
+  <text x="1310" y="222" font-size="11" fill="#8a94a6" text-anchor="middle">右旋钮</text>
+
+  <!-- ===== 右主摇杆 ===== -->
+  <text x="1305" y="264" font-size="13" font-weight="700" fill="#1b6b45" text-anchor="middle">T3 ↑↓</text>
+  <circle cx="1305" cy="340" r="62" fill="#dff3e8" stroke="#2fa36b" stroke-width="3"/>
+  <circle cx="1305" cy="340" r="44" fill="none" stroke="#96d6b6" stroke-width="1.5"/>
+  <text x="1305" y="305" font-size="15" fill="#1b6b45" text-anchor="middle">▲</text>
+  <text x="1305" y="384" font-size="15" fill="#1b6b45" text-anchor="middle">▼</text>
+  <text x="1262" y="346" font-size="15" fill="#1b6b45" text-anchor="middle">◀</text>
+  <text x="1348" y="346" font-size="15" fill="#1b6b45" text-anchor="middle">▶</text>
+  <circle cx="1305" cy="340" r="12" fill="#ffffff" stroke="#2fa36b" stroke-width="2"/>
+  <text x="1235" y="345" font-size="13" font-weight="700" fill="#1b6b45" text-anchor="end">T4 ◀▶</text>
+  <text x="1305" y="422" font-size="14" font-weight="700" fill="#2d3a4e" text-anchor="middle">右主摇杆</text>
+
+  <!-- ===== 右副摇杆 ===== -->
+  <text x="1305" y="438" font-size="12" fill="#7a8598" text-anchor="middle">T7 ↑↓</text>
+  <circle cx="1305" cy="470" r="26" fill="#1f2630" stroke="#0f1319"/>
+  <circle cx="1305" cy="470" r="16" fill="#2c3442"/>
+  <text x="1255" y="475" font-size="13" font-weight="700" fill="#5a359e" text-anchor="end">T8 ◀▶</text>
+  <text x="1305" y="512" font-size="13" font-weight="700" fill="#2d3a4e" text-anchor="middle">右副摇杆</text>
+
+  <!-- ===== 右按键列 R1-R4 ===== -->
+  <rect x="1240" y="540" width="96" height="36" rx="7" fill="#fff0d8" stroke="#e08a1e"/>
+  <text x="1288" y="564" font-size="13" font-weight="700" fill="#9a5a0a" text-anchor="middle">R1 超声启</text>
+  <rect x="1240" y="584" width="96" height="36" rx="7" fill="#fff0d8" stroke="#e08a1e"/>
+  <text x="1288" y="608" font-size="12" font-weight="700" fill="#9a5a0a" text-anchor="middle">R2 暂停/续</text>
+  <rect x="1240" y="628" width="96" height="36" rx="7" fill="#fff0d8" stroke="#e08a1e"/>
+  <text x="1288" y="652" font-size="13" font-weight="700" fill="#9a5a0a" text-anchor="middle">R3 超声停</text>
+  <rect x="1240" y="672" width="96" height="36" rx="7" fill="#e2e6ee" stroke="#8a94a6"/>
+  <text x="1288" y="696" font-size="14" font-weight="700" fill="#7a8598" text-anchor="middle">R4 —</text>
+
+  <!-- 返航键 -->
+  <circle cx="1288" cy="752" r="22" fill="#ffffff" stroke="#8a94a6" stroke-width="2"/>
+  <path d="M1278 754 L1288 743 L1298 754 M1280 752 V762 H1296 V752" fill="none" stroke="#7a8598" stroke-width="2" stroke-linejoin="round"/>
+  <text x="1288" y="796" font-size="12" fill="#7a8598" text-anchor="middle">返航键 RETURN（未绑定）</text>
+
+  <!-- ===== 左侧说明卡片 ===== -->
+  <!-- 左主摇杆 -->
+  <rect x="30" y="255" width="250" height="125" rx="10" fill="#ffffff" stroke="#4a86e8"/>
+  <text x="46" y="282" font-size="15" font-weight="700" fill="#1c2430">左主摇杆（T1 / T2）</text>
+  <text x="46" y="308" font-size="14" font-weight="700" fill="#1f4f9c">上下 T1 → 底盘前后</text>
+  <text x="46" y="330" font-size="12" fill="#5b6678">前推前进 / 后拉后退</text>
+  <text x="46" y="352" font-size="14" font-weight="700" fill="#1f4f9c">左右 T2 → 底盘转向</text>
+  <text x="46" y="372" font-size="12" fill="#5b6678">左拨左转 / 右拨右转</text>
+  <line x1="280" y1="317" x2="393" y2="330" stroke="#4a86e8" stroke-width="2"/>
+
+  <!-- 左副摇杆 -->
+  <rect x="30" y="405" width="250" height="100" rx="10" fill="#ffffff" stroke="#4a86e8"/>
+  <text x="46" y="432" font-size="15" font-weight="700" fill="#1c2430">左副摇杆（T5 / T6）</text>
+  <text x="46" y="458" font-size="14" font-weight="700" fill="#1f4f9c">左右 T6 → 底盘速度增减</text>
+  <text x="46" y="478" font-size="12" fill="#5b6678">每 100 ms 加减一格</text>
+  <text x="46" y="496" font-size="13" fill="#7a8598">上下 T5 → 未绑定</text>
+  <line x1="280" y1="455" x2="429" y2="470" stroke="#4a86e8" stroke-width="2"/>
+
+  <!-- 左按键 -->
+  <rect x="30" y="530" width="250" height="190" rx="10" fill="#ffffff" stroke="#8a94a6"/>
+  <text x="46" y="556" font-size="15" font-weight="700" fill="#1c2430">左侧按键 L1 ~ L4（接管）</text>
+  <text x="46" y="582" font-size="14" font-weight="700" fill="#1f4f9c">L1 → 底盘使能</text>
+  <text x="46" y="606" font-size="14" font-weight="700" fill="#a3261d">L2 → 紧急停止</text>
+  <text x="46" y="626" font-size="12" fill="#a3261d">任何时刻都生效，无需接管</text>
+  <text x="46" y="650" font-size="14" font-weight="700" fill="#1f4f9c">L3 → 一键返回纠偏起点</text>
+  <text x="46" y="670" font-size="12" fill="#5b6678">摇杆方向介入即中止</text>
+  <text x="46" y="696" font-size="13" fill="#7a8598">L4 → 未绑定</text>
+  <line x1="280" y1="625" x2="424" y2="620" stroke="#8a94a6" stroke-width="2"/>
+
+  <!-- ===== 右侧说明卡片 ===== -->
+  <!-- 右主摇杆 -->
+  <rect x="1480" y="255" width="250" height="125" rx="10" fill="#ffffff" stroke="#2fa36b"/>
+  <text x="1496" y="282" font-size="15" font-weight="700" fill="#1c2430">右主摇杆（T3 / T4）</text>
+  <text x="1496" y="308" font-size="14" font-weight="700" fill="#1b6b45">上下 T3 → 探头升降</text>
+  <text x="1496" y="330" font-size="14" font-weight="700" fill="#1b6b45">Z1 + Z2 同步</text>
+  <text x="1496" y="352" font-size="14" font-weight="700" fill="#1b6b45">左右 T4 → 探头间距 X2</text>
+  <text x="1496" y="372" font-size="12" fill="#5b6678">比例点动，幅度越大越快</text>
+  <line x1="1480" y1="317" x2="1367" y2="330" stroke="#2fa36b" stroke-width="2"/>
+
+  <!-- 右副摇杆 -->
+  <rect x="1480" y="405" width="250" height="100" rx="10" fill="#ffffff" stroke="#8a5cd6"/>
+  <text x="1496" y="432" font-size="15" font-weight="700" fill="#1c2430">右副摇杆（T7 / T8）</text>
+  <text x="1496" y="458" font-size="14" font-weight="700" fill="#5a359e">左右 T8 → 激光轮廓摆动</text>
+  <text x="1496" y="478" font-size="13" font-weight="700" fill="#5a359e">X1（比例点动）</text>
+  <text x="1496" y="496" font-size="13" fill="#7a8598">上下 T7 → 未绑定</text>
+  <line x1="1480" y1="455" x2="1331" y2="470" stroke="#8a5cd6" stroke-width="2"/>
+
+  <!-- 右按键 -->
+  <rect x="1480" y="530" width="250" height="190" rx="10" fill="#ffffff" stroke="#e08a1e"/>
+  <text x="1496" y="556" font-size="15" font-weight="700" fill="#1c2430">右侧按键 R1 ~ R4（接管）</text>
+  <text x="1496" y="582" font-size="14" font-weight="700" fill="#9a5a0a">R1 → 超声启动</text>
+  <text x="1496" y="606" font-size="14" font-weight="700" fill="#9a5a0a">R2 → 超声暂停 / 继续</text>
+  <text x="1496" y="630" font-size="14" font-weight="700" fill="#9a5a0a">R3 → 超声停止</text>
+  <text x="1496" y="658" font-size="13" fill="#7a8598">R4 → 未绑定</text>
+  <text x="1496" y="694" font-size="12" fill="#7a8598">右下圆形：返航键 RETURN</text>
+  <text x="1496" y="712" font-size="12" fill="#7a8598">当前映射未绑定，无动作</text>
+  <line x1="1480" y1="625" x2="1336" y2="620" stroke="#e08a1e" stroke-width="2"/>
+
+  <!-- ===== 底部图例与规则 ===== -->
+  <rect x="30" y="910" width="1700" height="96" rx="12" fill="#eef1f6" stroke="#d5dce8"/>
+  <rect x="50" y="924" width="14" height="14" rx="3" fill="#dbe9ff" stroke="#4a86e8"/>
+  <text x="72" y="936" font-size="13" fill="#4a5568">底盘（蓝）</text>
+  <rect x="168" y="924" width="14" height="14" rx="3" fill="#dff3e8" stroke="#2fa36b"/>
+  <text x="190" y="936" font-size="13" fill="#4a5568">探头电机（绿）</text>
+  <rect x="312" y="924" width="14" height="14" rx="3" fill="#f1e9ff" stroke="#8a5cd6"/>
+  <text x="334" y="936" font-size="13" fill="#4a5568">激光（紫）</text>
+  <rect x="422" y="924" width="14" height="14" rx="3" fill="#fff0d8" stroke="#e08a1e"/>
+  <text x="444" y="936" font-size="13" fill="#4a5568">超声（橙）</text>
+  <rect x="532" y="924" width="14" height="14" rx="3" fill="#ffe1dd" stroke="#d9453a"/>
+  <text x="554" y="936" font-size="13" fill="#4a5568">安全 / 急停（红）</text>
+  <rect x="682" y="924" width="14" height="14" rx="3" fill="#e2e6ee" stroke="#8a94a6"/>
+  <text x="704" y="936" font-size="13" fill="#4a5568">未绑定 / 未使用（灰）：T5、T7、L4、R4、RETURN、SA~SD、LS/RS、LC/RC</text>
+  <text x="50" y="964" font-size="13" fill="#4a5568">使用：连接 → 勾选“接管”。未接管时只有 L2 急停有效；自动纠偏进行中摇杆方向被屏蔽；取消接管 / 断开 / 切换平台 / 300 ms 无数据 → 输出归零。</text>
+  <text x="50" y="988" font-size="13" fill="#4a5568">摇杆回中死区 80；T1/T2 为方向开关量（速度由手动速度滑条决定）；T3/T4/T8 为比例点动；T6 每次加减一档速度。</text>
+</svg>

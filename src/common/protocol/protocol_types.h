@@ -27,6 +27,17 @@ inline constexpr quint16 kDefaultAdminPort =
 inline constexpr char kAdminRestartGreeting[] = "PA1664-RESTART";
 inline constexpr char kAdminRestartCommand[] = "RESTART";
 inline constexpr char kAdminRestartSecret[] = "PA1664-host-restart-v1";
+// 运维远程更新（复用同一运维端口/非阻塞线程，大文件不允许走主线程控制通道）：
+//   host   -> "PA1664-RESTART <nonce-hex>\n"
+//   client -> "UPDATE <hmac-hex> <size> <sha256hex>\n"
+//             hmac = HMAC-SHA256(secret, nonce-hex + ":" + size + ":" + sha256hex)
+//   host   -> "READY\n"                      （客户端随后原样发送 size 字节）
+//   client -> <installer bytes>
+//   host   -> "OK <size>\n" | "ERR <code>\n"
+inline constexpr char kAdminUpdateCommand[] = "UPDATE";
+inline constexpr char kAdminUpdateReady[] = "READY";
+inline constexpr int kAdminUpdateMaxBytes = 512 * 1024 * 1024;
+inline constexpr int kAdminUpdateIdleTimeoutMs = 60000;
 inline constexpr int kAdminNonceBytes = 16;
 inline constexpr int kAdminHandshakeTimeoutMs = 2000;
 inline constexpr int kAdminClientTimeoutMs = 5000;

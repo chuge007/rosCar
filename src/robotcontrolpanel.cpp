@@ -8,6 +8,7 @@
 #include "robot_usb_camera_controller.h"
 #include "clamp_motor_controller.h"
 #include "clamp_motor_widgets.h"
+#include "touchslider.h"
 #include "remote_channel_reader.h"
 #include "remote_input_mapper.h"
 #include "remote_platform.h"
@@ -94,6 +95,18 @@ QLabel *metricLabel(QWidget *parent)
     label->setWordWrap(true);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);
     return label;
+}
+
+// 运行中会被异步状态文本更新的标签：固定两行高度，长文案换行时
+// 不会把所在分组撑高、把下面其他配置组顶下去。
+void makeStableStatusLabel(QLabel *label)
+{
+    if (!label)
+        return;
+    label->ensurePolished();
+    label->setWordWrap(true);
+    label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    label->setFixedHeight(label->fontMetrics().lineSpacing() * 2 + 4);
 }
 
 QDoubleSpinBox *makeDouble(double minimum, double maximum, double step,
@@ -267,11 +280,12 @@ QWidget *RobotControlPanel::createParameterSlider(QWidget *parent,
     titleRow->addWidget(valueLabel);
     layout->addLayout(titleRow);
 
-    auto *slider = new QSlider(Qt::Horizontal, container);
+    auto *slider = new pa1664::ui::TouchSlider(Qt::Horizontal, container);
     slider->setObjectName(QStringLiteral("robotParamSlider"));
     slider->setRange(minimum, maximum);
     slider->setPageStep(std::max(1, (maximum - minimum) / 10));
-    slider->setMinimumHeight(20);
+    slider->setMinimumHeight(38);
+    slider->setMaximumHeight(38);
     layout->addWidget(slider);
 
     const QString range = QStringLiteral("范围 %1~%2；%3")
@@ -1656,20 +1670,28 @@ void RobotControlPanel::buildUi()
         #robotBody QGroupBox::title { left: 9px; padding: 1px 5px; }
         #robotBody QPushButton[kind="jog"] { font-size: 16px; min-width: 76px; min-height: 38px;
                                                padding: 4px 8px; }
-        QSlider#clampMotorSpeed::groove:horizontal { height: 6px; background: #d7e2ee;
-                                                      border-radius: 3px; }
-        QSlider#clampMotorSpeed::handle:horizontal { width: 14px; margin: -5px 0;
-                                                      background: #1769aa; border-radius: 7px;
+        QSlider#clampMotorSpeed::groove:horizontal { height: 8px; background: #d7e2ee;
+                                                      border-radius: 4px; }
+        QSlider#clampMotorSpeed::handle:horizontal { width: 28px; margin: -10px 0;
+                                                      background: #1769aa; border-radius: 14px;
                                                       border: 1px solid #0e4d7c; }
         QSlider#clampMotorSpeed::handle:horizontal:hover { background: #2586c8; }
-        QSlider#robotParamSlider::groove:horizontal { height: 6px; background: #d7e2ee;
-                                                     border-radius: 3px; }
-        QSlider#robotParamSlider::sub-page:horizontal { height: 6px; background: #9dc3e6;
-                                                       border-radius: 3px; }
-        QSlider#robotParamSlider::handle:horizontal { width: 14px; margin: -5px 0;
-                                                      background: #1769aa; border-radius: 7px;
+        QSlider#robotParamSlider::groove:horizontal { height: 8px; background: #d7e2ee;
+                                                     border-radius: 4px; }
+        QSlider#robotParamSlider::sub-page:horizontal { height: 8px; background: #9dc3e6;
+                                                       border-radius: 4px; }
+        QSlider#robotParamSlider::handle:horizontal { width: 28px; margin: -10px 0;
+                                                      background: #1769aa; border-radius: 14px;
                                                       border: 1px solid #0e4d7c; }
         QSlider#robotParamSlider::handle:horizontal:hover { background: #2586c8; }
+        QSlider#manualSpeedSlider::groove:horizontal { height: 8px; background: #d7e2ee;
+                                                      border-radius: 4px; }
+        QSlider#manualSpeedSlider::sub-page:horizontal { height: 8px; background: #9dc3e6;
+                                                        border-radius: 4px; }
+        QSlider#manualSpeedSlider::handle:horizontal { width: 28px; margin: -10px 0;
+                                                       background: #1769aa; border-radius: 14px;
+                                                       border: 1px solid #0e4d7c; }
+        QSlider#manualSpeedSlider::handle:horizontal:hover { background: #2586c8; }
         QLabel#robotParamTitle { color: #203247; font-weight: 600; }
         QLabel#robotParamValue { color: #0b4f6c; font-family: Consolas, monospace;
                                  font-weight: 700; }
@@ -1778,7 +1800,10 @@ void RobotControlPanel::buildUi()
     manualLayout->addLayout(directionGrid);
     auto *speedRow = new QHBoxLayout;
     speedRow->addWidget(new QLabel(QStringLiteral("手动输出")));
-    m_speedSlider = new QSlider(Qt::Horizontal);
+    m_speedSlider = new pa1664::ui::TouchSlider(Qt::Horizontal);
+    m_speedSlider->setObjectName(QStringLiteral("manualSpeedSlider"));
+    m_speedSlider->setMinimumHeight(38);
+    m_speedSlider->setMaximumHeight(38);
     m_speedSlider->setRange(5, 100);
     m_speedLabel = new QLabel(QStringLiteral("30%"));
     m_speedLabel->setMinimumWidth(44);
@@ -1893,12 +1918,12 @@ void RobotControlPanel::buildUi()
         QLabel#robotParamValue { color: #0b4f6c; font-family: Consolas, monospace;
                                  font-weight: 700; }
         QLabel#robotParamHint { color: #8a94a6; font-size: 11px; }
-        QSlider#robotParamSlider::groove:horizontal { height: 6px; background: #d7e2ee;
-                                                       border-radius: 3px; }
-        QSlider#robotParamSlider::sub-page:horizontal { height: 6px; background: #9dc3e6;
-                                                         border-radius: 3px; }
-        QSlider#robotParamSlider::handle:horizontal { width: 14px; margin: -5px 0;
-                                                      background: #1769aa; border-radius: 7px;
+        QSlider#robotParamSlider::groove:horizontal { height: 8px; background: #d7e2ee;
+                                                       border-radius: 4px; }
+        QSlider#robotParamSlider::sub-page:horizontal { height: 8px; background: #9dc3e6;
+                                                         border-radius: 4px; }
+        QSlider#robotParamSlider::handle:horizontal { width: 28px; margin: -10px 0;
+                                                      background: #1769aa; border-radius: 14px;
                                                       border: 1px solid #0e4d7c; }
         QSlider#robotParamSlider::handle:horizontal:hover { background: #2586c8; }
         QPushButton { color: #164568; border: 1px solid #a8c4dc; border-radius: 5px;
@@ -2102,6 +2127,10 @@ QWidget *RobotControlPanel::buildConfigurationPage()
     auto *scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
+    // 配置页内容放得下也保留纵向滚动条：避免滚动条出现/消失时视口宽度
+    // 变化引起文字重新折行、整页组件跳动。
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto *page = new QWidget;
     page->setObjectName(QStringLiteral("robotConfigPage"));
     page->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -2257,6 +2286,20 @@ QWidget *RobotControlPanel::buildConfigurationPage()
     connect(m_wheelCommunicationMode, &QComboBox::currentIndexChanged,
             this, [updateWheelTransportUi](int) { updateWheelTransportUi(); });
     updateWheelTransportUi();
+    {
+        // 驱动轮通信方式在 CAN(3 行) 与 RS485(4 行) 之间切换时行数不同；
+        // 分组按两种方式的较高者固定最小高度，切换时下方分组不再上下跳。
+        const auto measureHeight = [this, adapter](bool can) {
+            for (QWidget *widget : m_wheelCanRows) widget->setVisible(can);
+            for (QWidget *widget : m_wheelRs485Rows) widget->setVisible(!can);
+            if (adapter->layout()) adapter->layout()->invalidate();
+            return adapter->sizeHint().height();
+        };
+        const int canHeight = measureHeight(true);
+        const int rs485Height = measureHeight(false);
+        updateWheelTransportUi();
+        adapter->setMinimumHeight(qMax(canHeight, rs485Height));
+    }
     addConfigurationLock(adapter, QStringLiteral("wheel_adapter"));
     compactGroup(adapter);
     leftColumn->addWidget(adapter);
@@ -2289,6 +2332,7 @@ QWidget *RobotControlPanel::buildConfigurationPage()
     auto *imuScan = actionButton(QStringLiteral("连接配置中的 IMU"), "primary");
     auto *imuDisconnect = actionButton(QStringLiteral("断开 IMU"));
     m_imuConfigState = new QLabel(QStringLiteral("未连接"), imu);
+    makeStableStatusLabel(m_imuConfigState);
     imuForm->addRow(QStringLiteral("串口"), m_imuPort);
     imuForm->addRow(QStringLiteral("波特率"), m_imuBaud);
     imuForm->addRow(QStringLiteral("输出分频"), m_imuDivider);
@@ -2318,6 +2362,8 @@ QWidget *RobotControlPanel::buildConfigurationPage()
     auto *laserDisconnect = actionButton(QStringLiteral("断开激光相机"));
     m_laserConfigState = new QLabel(QStringLiteral("未连接"), laser);
     m_laserFrameState = new QLabel(QStringLiteral("暂无帧数据"), laser);
+    makeStableStatusLabel(m_laserConfigState);
+    makeStableStatusLabel(m_laserFrameState);
     laserForm->addRow(QStringLiteral("当前设备序列号"), m_laserSerial);
     laserForm->addRow(QStringLiteral("已发现设备"), m_laserDevice);
     laserForm->addRow(QString(), buttonRow({laserScan, laserConnect, laserDisconnect}));
@@ -2378,6 +2424,7 @@ QWidget *RobotControlPanel::buildConfigurationPage()
     m_usbCameraUi[0].connect = actionButton(QStringLiteral("连接配置中的摄像头"), "primary");
     m_usbCameraUi[0].disconnect = actionButton(QStringLiteral("断开 USB 摄像头"));
     m_usbCameraUi[0].configState = new QLabel(QStringLiteral("未连接"), usb1);
+    makeStableStatusLabel(m_usbCameraUi[0].configState);
     usbForm1->addRow(QStringLiteral("连接方式"), m_usbCameraUi[0].source);
     usbForm1->addRow(QStringLiteral("设备"), m_usbCameraUi[0].device);
     usbForm1->addRow(QStringLiteral("网络摄像头地址"), m_usbCameraUi[0].networkUrl);
@@ -2445,6 +2492,7 @@ QWidget *RobotControlPanel::buildConfigurationPage()
     m_usbCameraUi[1].connect = actionButton(QStringLiteral("连接配置中的摄像头"), "primary");
     m_usbCameraUi[1].disconnect = actionButton(QStringLiteral("断开 USB 摄像头"));
     m_usbCameraUi[1].configState = new QLabel(QStringLiteral("未连接"), usb2);
+    makeStableStatusLabel(m_usbCameraUi[1].configState);
     usbForm2->addRow(QStringLiteral("连接方式"), m_usbCameraUi[1].source);
     usbForm2->addRow(QStringLiteral("设备"), m_usbCameraUi[1].device);
     usbForm2->addRow(QStringLiteral("网络摄像头地址"), m_usbCameraUi[1].networkUrl);
@@ -2531,6 +2579,7 @@ QWidget *RobotControlPanel::buildConfigurationPage()
     auto *clampConnect = actionButton(QStringLiteral("连接前架电机"), "primary");
     auto *clampDisconnect = actionButton(QStringLiteral("断开前架电机"));
     m_clampConfigState = new QLabel(QStringLiteral("未连接"), clamp);
+    makeStableStatusLabel(m_clampConfigState);
     clampForm->addRow(QString(), buttonRow({clampConnect, clampDisconnect}));
     clampForm->addRow(QStringLiteral("连接状态"), m_clampConfigState);
     clampForm->addRow(QStringLiteral("检测状态"), metricLabel(clamp));
@@ -2941,7 +2990,9 @@ void RobotControlPanel::showProfileTemplateDialog()
         auto *container = new QWidget(dialog);
         auto *row = new QHBoxLayout(container);
         row->setContentsMargins(0, 0, 0, 0);
-        auto *control = new QSlider(Qt::Horizontal, container);
+        auto *control = new pa1664::ui::TouchSlider(Qt::Horizontal, container);
+        control->setMinimumHeight(38);
+        control->setMaximumHeight(38);
         auto *value = new QLabel(container);
         value->setMinimumWidth(62);
         control->setRange(minimum, maximum);
@@ -3916,6 +3967,8 @@ void RobotControlPanel::emergencyStop()
         const QSignalBlocker blocker(slider);
         slider->setValue(0);
     }
+    for (QLabel *label : findChildren<QLabel *>(QStringLiteral("clampMotorSpeedValue")))
+        label->setText(QStringLiteral("0 RPM"));
     if (m_remoteSession) {
         m_remoteSession->emergencyStop();
         m_remoteSession->request(QStringLiteral("robot.clamp.stop"));
@@ -5222,6 +5275,8 @@ void RobotControlPanel::releaseAllJog(const QString &reason)
         const QSignalBlocker blocker(slider);
         slider->setValue(0);
     }
+    for (QLabel *label : findChildren<QLabel *>(QStringLiteral("clampMotorSpeedValue")))
+        label->setText(QStringLiteral("0 RPM"));
     if (m_remoteSession)
         m_remoteSession->request(QStringLiteral("robot.clamp.stop"));
     else if (m_clampController)

@@ -61,6 +61,7 @@ bool sameRouting(const ClampMotorAxes& left, const ClampMotorAxes& right) {
       // Display and travel parameters do not affect bus routing.
       b.alias = a.alias;
       b.gearRatio = a.gearRatio;
+      b.maximumSpeedRpm = a.maximumSpeedRpm;
       b.upperLimit = a.upperLimit;
       b.lowerLimit = a.lowerLimit;
       b.upperLimitEnabled = a.upperLimitEnabled;
@@ -833,9 +834,15 @@ bool ClampMotorController::sendMotorCommand(const ClampMotorSettings& motor,
                                              int percent, int axis, int index) {
   const QString context = motorContext(motor, axis, index);
   AppLogger::write(QStringLiteral("CLAMP.MOTOR"),
-      QStringLiteral("event=command_request %1 slider_percent=%2")
-          .arg(context).arg(percent));
-  const int commandSpeed = percent * motor.sign * 10;
+      QStringLiteral("event=command_request %1 slider_percent=%2 max_rpm=%3")
+          .arg(context).arg(percent).arg(motor.maximumSpeedRpm));
+  // 三套协议都以电机最大转动速度作为手动滑块满量程：
+  // - MWD CAN 的 0xA2 单位是 0.01°/s，由 MwdCanProtocol::speedCommand 换算；
+  // - MWD RS485 Modbus / TT CANopen 沿用原来的 0.1 RPM 档位（100 RPM = 1000）。
+  const int commandSpeed =
+      qRound(percent * motor.sign * motor.maximumSpeedRpm / 10.0);
+  const double mwdCanSpeedDps =
+      percent * motor.sign * motor.maximumSpeedRpm * 6.0 / 100.0;
   if (motor.communicationMode == ClampCommunicationMode::MwdRs485) {
     auto* port = ports_.value(portKey(motor.serialPort), nullptr);
     if (!port || !port->isOpen()) {
@@ -917,7 +924,7 @@ bool ClampMotorController::sendMotorCommand(const ClampMotorSettings& motor,
       return true;
     }
     const int signedTenthsRpm =
-        percent * motor.sign * motor.zdtMaximumSpeedRpm / 10;
+        qRound(percent * motor.sign * motor.maximumSpeedRpm / 10.0);
     AppLogger::write(QStringLiteral("CLAMP.ZDT"),
         QStringLiteral("event=speed_request %1 slider_percent=%2 signed_tenths_rpm=%3 "
                        "firmware=%4 acceleration=%5 enable_confirmed=1")
@@ -980,7 +987,7 @@ bool ClampMotorController::sendMotorCommand(const ClampMotorSettings& motor,
     }
     // 0x88 不在官方命令表里（只回显），夹爪的抱闸由 0x77 释放、0x78 锁死负责。
     if (!setMwdBrake(motor, true, axis, index)) return false;
-    const auto speedFrame = MwdCanProtocol::speedCommand(id, commandSpeed);
+    const auto speedFrame = MwdCanProtocol::speedCommand(id, mwdCanSpeedDps);
     const bool sent = sendCanFrame(
         motor, speedFrame.id,
         QByteArray(reinterpret_cast<const char*>(speedFrame.data.data()), 8), false,
@@ -1579,10 +1586,10 @@ void ClampMotorController::sendPositionCommand(int axis, int index, double targe
       const quint32 accel = quint32(qBound(1, motor.zdtAcceleration, 65535));
       appendWord(cmd, accel);
       appendWord(cmd, accel);
-      appendWord(cmd, quint32(qBound(1, motor.zdtMaximumSpeedRpm * 10, 30000)));
+      appendWord(cmd, quint32(qBound(1, motor.maximumSpeedRpm * 10, 30000)));
       appendLong(cmd, quint32(std::llround(magnitude * 10.0)));
     } else {
-      appendWord(cmd, quint32(qBound(1, motor.zdtMaximumSpeedRpm, 3000)));
+      appendWord(cmd, quint32(qBound(1, motor.maximumSpeedRpm, 3000)));
       cmd.append(char(qBound(0, motor.zdtAcceleration, 255)));
       appendLong(cmd, quint32(std::llround(magnitude * 3200.0 / 360.0)));
     }

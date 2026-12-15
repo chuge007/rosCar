@@ -183,6 +183,15 @@ int runSelfTest(const std::string& iniPath) {
   } else {
     std::printf("[OK      ] %-28s 未连接时返回 0\n", "request");
   }
+  // 远程更新：传一个不存在的文件，同步校验阶段就应拒绝（不建链、不动车）。
+  expectOffline("updateHost(bad path)",
+                robot.updateHost("C:/__pa1664_no_such_installer__.exe"),
+                &failures);
+  robot.setHostUpdateProgressHandler([](std::uint64_t, std::uint64_t) {});
+  robot.setHostUpdateResultHandler([](bool, const std::string&) {});
+  robot.cancelHostUpdate();
+  std::printf("[OK      ] %-28s 进度/结果回调可设置，取消无副作用\n",
+              "updateHost handlers");
 
   std::printf("=== 自检结束：%d 项不符合预期 ===\n", failures);
   return failures == 0 ? 0 : 4;
@@ -827,7 +836,7 @@ int runScanColumnTest(const std::string& host) {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
   if (argc > 1 && std::string(argv[1]) == "--scancolumn")
-    return runScanColumnTest(argc > 2 ? std::string(argv[2]) : "192.168.1.20");
+    return runScanColumnTest(argc > 2 ? std::string(argv[2]) : "192.168.66.10");
 
   if (argc > 1 && std::string(argv[1]) == "--selftest")
     return runSelfTest(argc > 2 ? std::string(argv[2]) : std::string());

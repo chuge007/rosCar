@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1020" viewBox="0 0 1280 1020" font-family="Microsoft YaHei, PingFang SC, sans-serif">
+  <rect width="1280" height="1020" fill="#f5f7fb"/>
+
+  <text x="60" y="58" font-size="30" font-weight="700" fill="#1c2430">PA1664 操作端 — HC10pro 遥控器控制关系图</text>
+  <text x="60" y="92" font-size="16" fill="#5b6678">用法：小车信息 → 输入设备（实体遥控器）→ 平台选 HC10pro、选串口点“连接” → 勾选“接管（勾选后摇杆/按键才驱动）”。未接管时仅 L2 急停有效。</text>
+
+  <!-- ===== 摇杆 / 轴 ===== -->
+  <text x="60" y="138" font-size="18" font-weight="700" fill="#2d3a4e">一、摇杆 / 轴（接管后有效）</text>
+
+  <!-- row 1 -->
+  <rect x="60" y="154" width="300" height="48" rx="10" fill="#e8f1ff" stroke="#4a86e8"/>
+  <text x="78" y="184" font-size="16" font-weight="700" fill="#1f4f9c">T1 主摇杆1</text>
+  <line x1="370" y1="178" x2="510" y2="178" stroke="#4a86e8" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <rect x="520" y="154" width="700" height="48" rx="10" fill="#ffffff" stroke="#c9d6ea"/>
+  <text x="540" y="184" font-size="16" font-weight="700" fill="#1c2430">底盘前后</text>
+  <text x="660" y="184" font-size="14" fill="#5b6678">前推 = 前进，后拉 = 后退（等效界面方向键，速度由手动速度滑条决定）</text>
+
+  <!-- row 2 -->
+  <rect x="60" y="214" width="300" height="48" rx="10" fill="#e8f1ff" stroke="#4a86e8"/>
+  <text x="78" y="244" font-size="16" font-weight="700" fill="#1f4f9c">T2 主摇杆2</text>
+  <line x1="370" y1="238" x2="510" y2="238" stroke="#4a86e8" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <rect x="520" y="214" width="700" height="48" rx="10" fill="#ffffff" stroke="#c9d6ea"/>
+  <text x="540" y="244" font-size="16" font-weight="700" fill="#1c2430">底盘转向</text>
+  <text x="660" y="244" font-size="14" fill="#5b6678">左拨 = 左转，右拨 = 右转（等效界面左转/右转键）</text>
+
+  <!-- row 3 -->
+  <rect x="60" y="274" width="300" height="48" rx="10" fill="#e8f1ff" stroke="#4a86e8"/>
+  <text x="78" y="304" font-size="16" font-weight="700" fill="#1f4f9c">T6 副摇杆2</text>
+  <line x1="370" y1="298" x2="510" y2="298" stroke="#4a86e8" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <rect x="520" y="274" width="700" height="48" rx="10" fill="#ffffff" stroke="#c9d6ea"/>
+  <text x="540" y="304" font-size="16" font-weight="700" fill="#1c2430">底盘速度增减</text>
+  <text x="690" y="304" font-size="14" fill="#5b6678">左右拨动加减手动速度滑条；按住每 100 ms 重复加减一格</text>
+
+  <!-- row 4 -->
+  <rect x="60" y="334" width="300" height="48" rx="10" fill="#e6f7ef" stroke="#2fa36b"/>
+  <text x="78" y="364" font-size="16" font-weight="700" fill="#1b6b45">T3 主摇杆3</text>
+  <line x1="370" y1="358" x2="510" y2="358" stroke="#2fa36b" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <rect x="520" y="334" width="700" height="48" rx="10" fill="#ffffff" stroke="#c9d6ea"/>
+  <text x="540" y="364" font-size="16" font-weight="700" fill="#1c2430">探头升降 Z1 + Z2</text>
+  <text x="710" y="364" font-size="14" fill="#5b6678">两个 Z 轴电机同步点动，推杆越深越快（0~100%），回中即停</text>
+
+  <!-- row 5 -->
+  <rect x="60" y="394" width="300" height="48" rx="10" fill="#e6f7ef" stroke="#2fa36b"/>
+  <text x="78" y="424" font-size="16" font-weight="700" fill="#1b6b45">T4 主摇杆4</text>
+  <line x1="370" y1="418" x2="510" y2="418" stroke="#2fa36b" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <rect x="520" y="394" width="700" height="48" rx="10" fill="#ffffff" stroke="#c9d6ea"/>
+  <text x="540" y="424" font-size="16" font-weight="700" fill="#1c2430">探头间距 X2</text>
+  <text x="690" y="424" font-size="14" fill="#5b6678">X 轴第 2 个电机（X2）点动，幅度比例调速，回中即停</text>
+
+  <!-- row 6 -->
+  <rect x="60" y="454" width="300" height="48" rx="10" fill="#f1e9ff" stroke="#8a5cd6"/>
+  <text x="78" y="484" font-size="16" font-weight="700" fill="#5a359e">T8 副摇杆4</text>
+  <line x1="370" y1="478" x2="510" y2="478" stroke="#8a5cd6" stroke-width="2" marker-end="url(#arrowPurple)"/>
+  <rect x="520" y="454" width="700" height="48" rx="10" fill="#ffffff" stroke="#c9d6ea"/>
+  <text x="540" y="484" font-size="16" font-weight="700" fill="#1c2430">激光轮廓仪摆动 X1</text>
+  <text x="720" y="484" font-size="14" fill="#5b6678">X 轴第 1 个电机（X1）点动，幅度比例调速，回中即停</text>
+
+  <!-- ===== 按键 ===== -->
+  <text x="60" y="544" font-size="18" font-weight="700" fill="#2d3a4e">二、按键（除 L2 急停外，均需先接管）</text>
+
+  <!-- L1 -->
+  <rect x="60" y="560" width="300" height="48" rx="10" fill="#e8f1ff" stroke="#4a86e8"/>
+  <text x="78" y="590" font-size="16" font-weight="700" fill="#1f4f9c">L1</text>
+  <line x1="370" y1="584" x2="510" y2="584" stroke="#4a86e8" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <rect x="520" y="560" width="700" height="48" rx="10" fill="#ffffff" stroke="#c9d6ea"/>
+  <text x="540" y="590" font-size="16" font-weight="700" fill="#1c2430">底盘使能</text>
+  <text x="660" y="590" font-size="14" fill="#5b6678">等效点击界面“底盘使能”按钮</text>
+
+  <!-- L2 -->
+  <rect x="60" y="620" width="300" height="48" rx="10" fill="#ffe9e6" stroke="#d9453a"/>
+  <text x="78" y="650" font-size="16" font-weight="700" fill="#a3261d">L2</text>
+  <line x1="370" y1="644" x2="510" y2="644" stroke="#d9453a" stroke-width="2" marker-end="url(#arrowRed)"/>
+  <rect x="520" y="620" width="700" height="48" rx="10" fill="#fff6f5" stroke="#e7b4ae"/>
+  <text x="540" y="650" font-size="16" font-weight="700" fill="#a3261d">紧急停止</text>
+  <text x="660" y="650" font-size="14" font-weight="700" fill="#a3261d">任何时刻都生效，不需要接管，也不受互锁限制（等效界面急停）</text>
+
+  <!-- L3 -->
+  <rect x="60" y="680" width="300" height="48" rx="10" fill="#e8f1ff" stroke="#4a86e8"/>
+  <text x="78" y="710" font-size="16" font-weight="700" fill="#1f4f9c">L3</text>
+  <line x1="370" y1="704" x2="510" y2="704" stroke="#4a86e8" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <rect x="520" y="680" width="700" height="48" rx="10" fill="#ffffff" stroke="#c9d6ea"/>
+  <text x="540" y="710" font-size="16" font-weight="700" fill="#1c2430">一键返回纠偏起点</text>
+  <text x="720" y="710" font-size="14" fill="#5b6678">等效界面“一键返航”；摇杆方向一介入，返航立即中止</text>
+
+  <!-- R1 -->
+  <rect x="60" y="740" width="300" height="48" rx="10" fill="#fff2df" stroke="#e08a1e"/>
+  <text x="78" y="770" font-size="16" font-weight="700" fill="#9a5a0a">R1</text>
+  <line x1="370" y1="764" x2="510" y2="764" stroke="#e08a1e" stroke-width="2" marker-end="url(#arrowOrange)"/>
+  <rect x="520" y="740" width="700" height="48" rx="10" fill="#ffffff" stroke="#c9d6ea"/>
+  <text x="540" y="770" font-size="16" font-weight="700" fill="#1c2430">超声启动</text>
+  <text x="660" y="770" font-size="14" fill="#5b6678">启动超声采集</text>
+
+  <!-- R2 -->
+  <rect x="60" y="800" width="300" height="48" rx="10" fill="#fff2df" stroke="#e08a1e"/>
+  <text x="78" y="830" font-size="16" font-weight="700" fill="#9a5a0a">R2</text>
+  <line x1="370" y1="824" x2="510" y2="824" stroke="#e08a1e" stroke-width="2" marker-end="url(#arrowOrange)"/>
+  <rect x="520" y="800" width="700" height="48" rx="10" fill="#ffffff" stroke="#c9d6ea"/>
+  <text x="540" y="830" font-size="16" font-weight="700" fill="#1c2430">超声暂停 / 继续</text>
+  <text x="720" y="830" font-size="14" fill="#5b6678">切换暂停与继续采集</text>
+
+  <!-- R3 -->
+  <rect x="60" y="860" width="300" height="48" rx="10" fill="#fff2df" stroke="#e08a1e"/>
+  <text x="78" y="890" font-size="16" font-weight="700" fill="#9a5a0a">R3</text>
+  <line x1="370" y1="884" x2="510" y2="884" stroke="#e08a1e" stroke-width="2" marker-end="url(#arrowOrange)"/>
+  <rect x="520" y="860" width="700" height="48" rx="10" fill="#ffffff" stroke="#c9d6ea"/>
+  <text x="540" y="890" font-size="16" font-weight="700" fill="#1c2430">超声停止</text>
+  <text x="660" y="890" font-size="14" fill="#5b6678">停止超声采集</text>
+
+  <!-- bottom notes -->
+  <rect x="60" y="930" width="1160" height="64" rx="10" fill="#eef1f6" stroke="#d5dce8"/>
+  <text x="80" y="956" font-size="14" fill="#4a5568">未绑定（只有监视值，无动作）：T5 / T7、LS / RS 旋钮、LC / RC 滚轮、SA~SD 三档开关、L4 / R4 / RETURN、暂停继续纠偏/自动纠偏启停。</text>
+  <text x="80" y="980" font-size="14" fill="#4a5568">保护：未接管仅有 L2 急停有效；自动纠偏中摇杆方向被屏蔽；取消接管 / 断开串口 / 切换平台 / 300 ms 收不到数据 → 方向与电机点动全部归零。</text>
+
+  <defs>
+    <marker id="arrowBlue" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#4a86e8"/>
+    </marker>
+    <marker id="arrowGreen" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#2fa36b"/>
+    </marker>
+    <marker id="arrowPurple" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#8a5cd6"/>
+    </marker>
+    <marker id="arrowRed" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#d9453a"/>
+    </marker>
+    <marker id="arrowOrange" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#e08a1e"/>
+    </marker>
+  </defs>
+</svg>

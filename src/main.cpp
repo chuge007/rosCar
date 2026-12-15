@@ -24,6 +24,7 @@
 #include <QNetworkInterface>
 #include <QNetworkProxy>
 #include <QPalette>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QSharedMemory>
@@ -460,45 +461,96 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
         const QEvent::Type type = event->type();
-        if (type != QEvent::TabletPress && type != QEvent::TabletRelease
-            && type != QEvent::TouchBegin && type != QEvent::TouchEnd)
+        const bool isTablet = type == QEvent::TabletPress || type == QEvent::TabletRelease
+                              || type == QEvent::TabletMove;
+        if (!isTablet && type != QEvent::TouchBegin && type != QEvent::TouchEnd)
             return QObject::eventFilter(watched, event);
 
+        if (!isTablet) {
+            const QPoint globalPoint = pointerGlobalPosition(event);
+            QWidget *target = QApplication::widgetAt(globalPoint);
+            const QString targetName =
+                target ? QStringLiteral("%1#%2")
+                             .arg(QString::fromLatin1(target->metaObject()->className()),
+                                  target->objectName())
+                       : QStringLiteral("none");
+            logInput(type, QStringLiteral("touch"), targetName, globalPoint);
+            return QObject::eventFilter(watched, event);
+        }
+
         const QPoint globalPoint = pointerGlobalPosition(event);
+        auto *tablet = static_cast<QTabletEvent *>(event);
+
+        // 拖动过程：必须把笔/触屏的移动转成鼠标移动发给按下时的控件，
+        // 否则滑块的 mouseMoveEvent 收不到事件，表现为“按住拖不动”。
+        if (type == QEvent::TabletMove) {
+            if (!pressedTarget_)
+                return QObject::eventFilter(watched, event);
+            const QPoint local = pressedTarget_->mapFromGlobal(globalPoint);
+            QMouseEvent mouse(QEvent::MouseMove, QPointF(local),
+                              tablet->globalPosition(), Qt::NoButton, Qt::LeftButton,
+                              QGuiApplication::keyboardModifiers());
+            QApplication::sendEvent(pressedTarget_, &mouse);
+            tablet->accept();
+            return true;
+        }
+
+        if (type == QEvent::TabletRelease) {
+            QWidget *target = pressedTarget_ ? pressedTarget_.data()
+                                             : QApplication::widgetAt(globalPoint);
+            const bool hadPress = !pressedTarget_.isNull();
+            pressedTarget_.clear();
+            if (!target)
+                return QObject::eventFilter(watched, event);
+            const bool primary = hadPress || tablet->button() == Qt::LeftButton
+                                 || (tablet->buttons() & Qt::LeftButton);
+            if (!primary)
+                return QObject::eventFilter(watched, event);
+            const QString targetName =
+                QStringLiteral("%1#%2")
+                    .arg(QString::fromLatin1(target->metaObject()->className()),
+                         target->objectName());
+            QMouseEvent mouse(QEvent::MouseButtonRelease, target->mapFromGlobal(globalPoint),
+                              tablet->globalPosition(), Qt::LeftButton, Qt::NoButton,
+                              QGuiApplication::keyboardModifiers());
+            QApplication::sendEvent(target, &mouse);
+            logInput(type, QStringLiteral("tablet"), targetName, globalPoint);
+            logInput(type, QStringLiteral("tablet->mouse"), targetName, globalPoint);
+            tablet->accept();
+            return true;
+        }
+
+        // TabletPress
         QWidget *target = QApplication::widgetAt(globalPoint);
         const QString targetName =
             target ? QStringLiteral("%1#%2")
                          .arg(QString::fromLatin1(target->metaObject()->className()),
                               target->objectName())
                    : QStringLiteral("none");
-        const bool isTablet = type == QEvent::TabletPress || type == QEvent::TabletRelease;
-        const bool pressed = type == QEvent::TabletPress || type == QEvent::TouchBegin;
-        logInput(type, isTablet ? QStringLiteral("tablet") : QStringLiteral("touch"),
-                 targetName, globalPoint);
-
-        if (!isTablet || !target)
+        logInput(type, QStringLiteral("tablet"), targetName, globalPoint);
+        if (!target)
             return QObject::eventFilter(watched, event);
 
-        auto *tablet = static_cast<QTabletEvent *>(event);
         const bool primary = tablet->button() == Qt::LeftButton
                              || (tablet->buttons() & Qt::LeftButton);
         if (!primary)
             return QObject::eventFilter(watched, event);
 
-        QMouseEvent mouse(pressed ? QEvent::MouseButtonPress
-                                       : QEvent::MouseButtonRelease,
-                                target->mapFromGlobal(globalPoint), tablet->globalPosition(),
-                                Qt::LeftButton, pressed ? Qt::LeftButton : Qt::NoButton,
-                                QGuiApplication::keyboardModifiers());
+        pressedTarget_ = target;
+        QMouseEvent mouse(QEvent::MouseButtonPress, target->mapFromGlobal(globalPoint),
+                          tablet->globalPosition(), Qt::LeftButton, Qt::LeftButton,
+                          QGuiApplication::keyboardModifiers());
         QApplication::sendEvent(target, &mouse);
         logInput(type, QStringLiteral("tablet->mouse"), targetName, globalPoint);
+        tablet->accept();
         return true;
     }
 
 private:
     static QPoint pointerGlobalPosition(QEvent *event)
     {
-        if (event->type() == QEvent::TabletPress || event->type() == QEvent::TabletRelease)
+        if (event->type() == QEvent::TabletPress || event->type() == QEvent::TabletRelease
+            || event->type() == QEvent::TabletMove)
             return static_cast<QTabletEvent *>(event)->globalPosition().toPoint();
         const auto &points = static_cast<QTouchEvent *>(event)->points();
         if (points.isEmpty())
@@ -529,6 +581,8 @@ private:
         lastMs = now;
         suppressed = 0;
     }
+
+    QPointer<QWidget> pressedTarget_;
 };
 }
 
@@ -766,10 +820,10 @@ int main(int argc, char *argv[])
         QScrollArea { background: white; }
         QScrollArea > QWidget > QWidget { background: white; }
         /* 统一滑轨数值输入的样式（objectName = paramSlider） */
-        QSlider#paramSlider { min-height: 20px; max-height: 22px; }
-        QSlider#paramSlider::groove:horizontal { height: 6px; background: #d7e2ee; border-radius: 3px; }
-        QSlider#paramSlider::sub-page:horizontal { height: 6px; background: #9dc3e6; border-radius: 3px; }
-        QSlider#paramSlider::handle:horizontal { width: 14px; margin: -5px 0; border-radius: 7px; background: #2586c8; }
+        QSlider#paramSlider { min-height: 38px; max-height: 38px; }
+        QSlider#paramSlider::groove:horizontal { height: 8px; background: #d7e2ee; border-radius: 4px; }
+        QSlider#paramSlider::sub-page:horizontal { height: 8px; background: #9dc3e6; border-radius: 4px; }
+        QSlider#paramSlider::handle:horizontal { width: 28px; margin: -10px 0; border-radius: 14px; background: #2586c8; }
         QSlider#paramSlider::handle:horizontal:hover { background: #1c6fa8; }
         QSlider#paramSlider::handle:horizontal:disabled { background: #b6c3d1; }
     )");

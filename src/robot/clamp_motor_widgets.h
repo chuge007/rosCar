@@ -57,7 +57,8 @@ class ClampMotorSettingsWidget final : public QWidget {
     QComboBox* sign = nullptr;
     QSpinBox* id = nullptr;
     QLineEdit* alias = nullptr;
-    QDoubleSpinBox* gearRatio = nullptr;
+    double gearRatio = 10.0; // 保留已保存值，仅探头间距页使用，不再在此表单显示。
+    QSpinBox* maximumRpm = nullptr;
     QPushButton* recordUpper = nullptr;
     QPushButton* recordLower = nullptr;
     QLabel* limitStatus = nullptr;
@@ -67,14 +68,16 @@ class ClampMotorSettingsWidget final : public QWidget {
     bool lowerLimitEnabled = false;
     QGroupBox* zdt = nullptr;
     QComboBox* firmware = nullptr;
-    QSpinBox* maximumRpm = nullptr;
     QSpinBox* acceleration = nullptr;
   };
   void resizeAxis(int axis, int count);
   void addMotor(int axis, const ClampMotorSettings& motor);
+  void applyMotor(MotorForm* form, const ClampMotorSettings& motor);
   void updateMode(MotorForm* form);
   void notifyEdited();
+  void updateStableTabHeights();
   std::array<QSpinBox*, 3> counts_{};
+  QTabWidget* axesTabs_ = nullptr;
   std::array<QTabWidget*, 3> tabs_{};
   std::array<QVector<MotorForm*>, 3> forms_;
   std::array<QCheckBox*, 3> syncCheckboxes_{};
@@ -123,7 +126,9 @@ public slots:
   QHash<int, int> pendingMotorSpeeds_;
   bool syncing_ = false;
   QHash<int, QPointer<QSlider>> sliders_;
+  QHash<int, QPointer<QLabel>> speedLabels_;
   QHash<int, QPointer<QLabel>> limitHints_;
+  void updateSpeedLabel(int key, int rpm);
   ClampMotorAxes remoteAxes_;
   std::array<bool, 3> remoteSyncEnabled_ = {false, false, false};
   bool remote_ = false;

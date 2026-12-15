@@ -51,6 +51,7 @@ SOURCES += \
     $$COMMON/common/transport/media_channel.cpp \
     $$COMMON/common/transport/bulk_channel.cpp \
     $$COMMON/common/services/remote_workbench_session.cpp \
+    $$COMMON/common/services/host_update_client.cpp \
     $$COMMON/common/services/workbench_data_codec.cpp \
     $$COMMON/robot_app_logger.cpp
 
@@ -66,6 +67,7 @@ HEADERS += \
     $$COMMON/common/transport/media_channel.h \
     $$COMMON/common/transport/bulk_channel.h \
     $$COMMON/common/services/remote_workbench_session.h \
+    $$COMMON/common/services/host_update_client.h \
     $$COMMON/common/services/workbench_data_codec.h \
     $$COMMON/robot_app_logger.h \
     $$COMMON/robot/drive_types.h

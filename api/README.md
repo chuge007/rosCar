@@ -9,7 +9,7 @@
 调用方只写：
 
 ```cpp
-pa1664::RobotApi robot;   // 默认 192.168.1.20:43100
+pa1664::RobotApi robot;   // 默认 192.168.66.10:43100
 robot.start();
 robot.takeControl();      // connect + enable
 robot.forward(0.5);       // 半速前进，持续生效
@@ -44,6 +44,7 @@ robot.stopMotion();
 | 激光轮廓 | `setLaserProfileHandler()` | UDP 43102 `kind=10` / streamId `0x0204`（PAD1 type 6） |
 | 超声预设/精度/标定 | `switchUltrasoundPreset()` / `setUltrasoundScanPrecision()` … | `ultrasound.presets.*` / `scan.precision.*` / `encoder.*` |
 | 外围设备 | `connectLaser()` / `connectImu()` / `requestSerialPorts()` | `robot.laser.*` / `robot.imu.*` / `robot.peripherals.*` |
+| 远程更新 Host | `updateHost()` + 进度/结果回调、`cancelHostUpdate()` | 运维端口 `controlPort+4`（默认 43104） |
 
 `request(operation, json)` 是通用逃生口，覆盖本表之外的所有主机能力
 （IMU、激光、预设、扫查精度、编码器标定等）。
@@ -138,16 +139,16 @@ examples\bin\forward_demo.exe --selftest C:\path\to\drive_settings.ini
 连真机验证通讯（只建链、收遥测、发一次 `robot.snapshot` 与零速包，**不会让车动**）：
 
 ```bat
-examples\bin\forward_demo.exe --link 192.168.1.20
+examples\bin\forward_demo.exe --link 192.168.66.10
 :: 再加 connect：额外下发 robot.connect + robot.enable，仍不发任何速度
-examples\bin\forward_demo.exe --link 192.168.1.20 connect
+examples\bin\forward_demo.exe --link 192.168.66.10 connect
 ```
 
 配置项验证（本地 ini + 主机回传 + 超声状态/全量参数/单参数读写）：
 
 ```bat
 :: 本地 ini 放在 <exe 目录>\config\drive_settings.ini 时可直接读
-examples\bin\forward_demo.exe --config 192.168.1.20
+examples\bin\forward_demo.exe --config 192.168.66.10
 ```
 
 脚本内固定 `QTDIR=D:\qt5.15.2\6.8.3\msvc2022_64` 与 `vcvars64.bat`，
@@ -1090,7 +1091,7 @@ std::uint64_t request(const std::string& operation,
 
 | 现象 | 先看哪里 |
 |---|---|
-| 一直 `NotOnline` | 主机进程是否在跑；`ping 192.168.1.20`；主机 `app\logs\robot_host.log` |
+| 一直 `NotOnline` | 主机进程是否在跑；`ping 192.168.66.10`；主机 `app\logs\robot_host.log` |
 | `takeControl()` 返回 ok 但停在 `Idle` | 主机 `invalid_settings`（首次未配置底盘），看响应 errorText |
 | `Enabled` 但不动 | `RobotStatus::appliedLinearMps`；是否 `EmergencyStop`/`Fault`；`logs\comm\comm_realtime.log` |
 | 纠偏起不来 | 是否 `Enabled`、激光相机是否连接（事件 `robot.laser.connection`） |
@@ -1133,7 +1134,7 @@ std::uint64_t request(const std::string& operation,
 ```json
 {
   "schemaVersion": 1,
-  "host": "192.168.1.20",
+  "host": "192.168.66.10",
   "savedAt": "2026-11-13T17:20:31",
   "drive": {
     "schema": 13,

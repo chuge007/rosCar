@@ -39,7 +39,7 @@
 | Visual Studio 2022 | 安装时必须勾"使用 C++ 的桌面开发" | 开始菜单能搜到 "Developer Command Prompt" |
 | Qt 6.8.3 MSVC2022 64bit | 库是用它编的，版本必须一致 | Qt Creator → 帮助 → 关于 |
 | 小车主机 | 小车那台电脑上的 `PA1664RobotHost.exe` 正在跑 | 任务管理器能看到这个进程 |
-| 网络 | 你的电脑和小车主机在同一网段 | `ping 192.168.1.20` 有回复 |
+| 网络 | 你的电脑和小车主机在同一网段 | `ping 192.168.66.10` 有回复 |
 
 **为什么版本必须一致**：这个库把 `std::string`、`std::function` 这类 C++ 对象
 跨 DLL 传来传去，不同编译器版本的内部结构不一样。版本不一致往往**编译能过、
@@ -91,7 +91,7 @@ LIBS += D:/path/to/小车api/static/PA1664RobotApi.lib
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
 
-  pa1664::RobotApi robot;   // 默认连 192.168.1.20:43100
+  pa1664::RobotApi robot;   // 默认连 192.168.66.10:43100
 
   robot.setConnectionHandler([&](bool online, const std::string& info) {
     std::printf("[连接] %s：%s\n", online ? "已连上" : "已断开", info.c_str());
@@ -110,11 +110,11 @@ int main(int argc, char** argv) {
 
 8. 点左下角绿色三角（或 `Ctrl+R`）编译运行。
 
-**如果主机不是 192.168.1.20**，把构造那行换掉：
+**如果小车主机不是默认地址**，把构造那行换掉（IP 按实际填）：
 
 ```cpp
 pa1664::Config cfg;
-cfg.host = "192.168.66.10";     // 改成你的主机 IP
+cfg.host = "192.168.66.x";      // x 换成小车主机号，例如 .10
 pa1664::RobotApi robot(cfg);
 ```
 
@@ -147,7 +147,7 @@ pa1664::RobotApi robot(cfg);
 
 ## 0.6 连不上？按这个顺序查（从最常见开始）
 
-1. **`ping 192.168.1.20` 通不通** —— 不通就是网络或小车没开机，先解决这个；
+1. **`ping 192.168.66.10` 通不通** —— 不通就是网络或小车没开机，先解决这个；
 2. **小车端 `PA1664RobotHost.exe` 在不在跑** —— 任务管理器看，不在就启动；
 3. **端口 43100 是否被防火墙挡住** —— 临时关杀毒/防火墙试一次；
 4. **是不是被工作台占了** —— 同一时刻只允许一个客户端，报 `host.busy` 就关掉工作台；
@@ -188,7 +188,7 @@ pa1664::RobotApi robot(cfg);
 你不需要知道端口、帧格式、重发、心跳、图像解码，只需要：
 
 ```cpp
-pa1664::RobotApi robot;      // 连 192.168.1.20
+pa1664::RobotApi robot;      // 连 192.168.66.10
 robot.start();               // 连上
 robot.takeControl();         // 拿控制权（使能）
 robot.forward(0.5);          // 半速前进
@@ -209,7 +209,7 @@ robot.stopMotion();          // 停车
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
 
-  pa1664::RobotApi robot;                       // 默认 192.168.1.20:43100
+  pa1664::RobotApi robot;                       // 默认 192.168.66.10:43100
 
   robot.setConnectionHandler([&](bool online, const std::string& info) {
     std::printf("%s：%s\n", online ? "已连上" : "已断开", info.c_str());
@@ -307,7 +307,7 @@ robot.stop();          // 再断链
 
 ## 常见坑
 
-- **一直连不上**：先确认小车端 `PA1664RobotHost.exe` 在跑，再 `ping 192.168.1.20`。
+- **一直连不上**：先确认小车端 `PA1664RobotHost.exe` 在跑，再 `ping 192.168.66.10`。
 - **报 `host.busy`**：工作台或另一个程序占着，关掉再连。
 - **网络断了又恢复**：库会自动重连，你的回调会再收到一次 `online=true`，注意不要重复初始化（用一个标志位）。
 
@@ -1112,7 +1112,7 @@ robot.setResponseHandler([](const std::string& op, bool ok,
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `host` | `"192.168.1.20"` | 小车主机的 IP |
+| `host` | `"192.168.66.10"` | 小车主机的 IP |
 | `controlPort` | `43100` | 控制端口，一般不用改 |
 | `maxLinearSpeedMps` | `0.120` | `forward(1.0)` 对应的速度 |
 | `maxAngularSpeedRadps` | `0.8727` | `turnLeft(1.0)` 对应的角速度 |
@@ -2626,6 +2626,56 @@ robot.requestSerialPorts();
 
 **注意**：列出来的是**主机上的串口**，不是你这台电脑的；给 IMU/夹爪/驱动轮
 选口时只能用这里的名字。
+
+## A.10a 运维：远程更新小车端 Host（4 个方法）
+
+> 这一组不走普通控制通道，而是走**运维端口**（`controlPort + 4`，默认 `43104`），
+> 由小车端一个独立线程处理。主控制通道被驱动/USB 卡住时它仍可用。它更新的是
+> **小车端 `PA1664RobotHost.exe`**，不是你自己的程序。更新会结束并重装车端主机、
+> 短时中断控制与视频、底盘退出使能，装完自动重启并重连。**务必停机状态下操作。**
+
+### `updateHost(installerPath)` — 上传安装包并远程更新
+
+**参数**：`installerPath` 是小车端安装包路径（文件名形如
+`EncryptedPA1664RobotHost_Setup_v*.exe`），必须是有效 Windows 安装程序（有 `MZ`
+头）、非空、≤512 MB。
+
+**返回**：`Result`。这里只做**同步的文件校验**：路径不存在、文件为空、过大、
+缺 MZ 头都会返回 `ok=false`（`InvalidArgument`，看 `message`）。校验通过后返回
+`ok=true`，真正的连接与上传在后台进行。
+
+```cpp
+robot.setHostUpdateProgressHandler([](std::uint64_t sent, std::uint64_t total) {
+  std::printf("上传 %llu / %llu\n",
+              (unsigned long long)sent, (unsigned long long)total);
+});
+robot.setHostUpdateResultHandler([](bool accepted, const std::string& detail) {
+  std::printf("结果：%s %s\n", accepted ? "成功" : "失败", detail.c_str());
+  // accepted=true 只表示车端已收齐并校验通过、正在覆盖安装并重启；
+  // 约 1 分钟后库会自动重连主控制通道。
+});
+auto r = robot.updateHost("D:/EncryptedPA1664RobotHost_Setup_v1.2.3.exe");
+if (!r.ok) std::printf("校验没过：%s\n", r.message.c_str());
+```
+
+### `setHostUpdateProgressHandler(fn)` — 上传进度
+
+回调参数 `(sentBytes, totalBytes)`；上传开始、结束各会回调一次。传空函数对象取消。
+
+### `setHostUpdateResultHandler(fn)` — 更新结果
+
+回调参数 `(accepted, detail)`。`accepted=true` 是"车端已接收并校验通过、开始安装"，
+不代表安装已完成；最终以主控制通道重新 `online` 为准。失败时 `detail` 会说明原因
+（安装包无效/过大、车端版本过旧不支持、校验失败、磁盘空间不足等）。
+
+### `cancelHostUpdate()` — 取消上传
+
+上传过程中调用可取消；车端会删除未完成的临时安装包。更新已提交后调用无副作用。
+
+**注意**：远程更新要求车端 Host 版本**已支持运维更新**；旧版会在结果回调里报
+"小车端主机版本过旧"，需先用安装包手动升级一次。车端日志见
+`app\logs\remote_update.log` / `remote_update_installer.log` / `robot_host.log`
+（搜 `HOST_UPDATE_*`）。
 
 ## A.11 通用请求与回调（12 个方法，下面逐个讲）
 

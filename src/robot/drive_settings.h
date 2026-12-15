@@ -49,7 +49,9 @@ struct ClampMotorSettings {
   bool upperLimitEnabled = false;
   bool lowerLimitEnabled = false;
   ZdtFirmware zdtFirmware = ZdtFirmware::X;
-  int zdtMaximumSpeedRpm = 100;
+  // 手动控制滑块满量程（±100%）对应的最大转动速度，单位 RPM。
+  // 旧配置只存了 zdtMaximumSpeedRpm（ZDT 专用），加载时自动迁移。
+  int maximumSpeedRpm = 100;
   int zdtAcceleration = 1000; // RPM/s for X; 0..255 for Emm.
 
   bool operator==(const ClampMotorSettings& other) const;

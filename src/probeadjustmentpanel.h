@@ -46,7 +46,7 @@ private:
     crawling::ClampMotorControlWidget *m_motorControls = nullptr;
     QLabel *m_status = nullptr;
     QComboBox *m_spacingMotorCombo = nullptr;
-    QLabel *m_spacingGearLabel = nullptr;
+    QDoubleSpinBox *m_spacingGearSpin = nullptr;
     QLabel *m_spacingProtocolLabel = nullptr;
     QComboBox *m_spacingDirectionCombo = nullptr;
     QDoubleSpinBox *m_minSpacingSpin = nullptr;
@@ -63,6 +63,8 @@ private:
     // 仅用于间距换算：+1 角度增大→间距变大，-1 角度增大→间距变小。
     // 与 ClampMotorSettings::sign（手动点动方向）完全独立。
     double m_spacingDirection = 1.0;
+    // 本页独立的换算参数：电机转一圈丝杆前进多少 mm，不关联小车配置。
+    double m_spacingGearRatio = 10.0;
     bool m_resetZeroPending = false;
     int m_resetZeroAttempts = 0;
     bool m_refreshingSpacingMotors = false;
@@ -75,7 +77,6 @@ private:
     void onSpacingDirectionChanged(int index);
     bool ensureSpacingConnection();
     void requestSpacingPosition();
-    bool persistSpacingMotorSettings();
     void onResetZero();
     void onMoveToSpacing();
     void onCalibrateGearRatio();

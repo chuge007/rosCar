@@ -1,4 +1,5 @@
 #include "paramsliderfield.h"
+#include "touchslider.h"
 
 #include <QAbstractSpinBox>
 #include <QDoubleSpinBox>
@@ -189,10 +190,10 @@ QWidget *buildField(SpinBox *box, const QString &hint, QWidget *parent)
     rowLayout->setContentsMargins(0, 0, 0, 0);
     rowLayout->setSpacing(6);
 
-    auto *slider = new QSlider(Qt::Horizontal, row);
+    auto *slider = new pa1664::ui::TouchSlider(Qt::Horizontal, row);
     slider->setObjectName(QStringLiteral("paramSlider"));
-    slider->setMinimumHeight(20);
-    slider->setMaximumHeight(22);
+    slider->setMinimumHeight(38);
+    slider->setMaximumHeight(38);
     slider->setFocusPolicy(Qt::StrongFocus);
 
     box->setParent(row);

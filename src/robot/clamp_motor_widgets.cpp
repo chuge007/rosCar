@@ -3,6 +3,7 @@
 #include "candle_can_adapter.h"
 #include "pcan_can_adapter.h"
 #include "paramsliderfield.h"
+#include "touchslider.h"
 #include "robot_app_logger.h"
 
 #include <QApplication>
@@ -28,23 +29,26 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QtAlgorithms>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <memory>
 #include <utility>
+#include <cmath>
 
 namespace crawling {
 namespace {
-class JogSlider final : public QSlider {
+class JogSlider final : public pa1664::ui::TouchSlider {
  public:
-  JogSlider() : QSlider(Qt::Horizontal) {}
+  JogSlider() : pa1664::ui::TouchSlider(Qt::Horizontal) {}
  protected:
   // A groove click can change value without setting isSliderDown().
   void mouseReleaseEvent(QMouseEvent* event) override {
-    QSlider::mouseReleaseEvent(event);
+    pa1664::ui::TouchSlider::mouseReleaseEvent(event);
     setValue(0);
   }
   void keyReleaseEvent(QKeyEvent* event) override {
@@ -55,6 +59,22 @@ class JogSlider final : public QSlider {
     event->ignore(); // Scrolling the motor list must not start a motor.
   }
 };
+
+int rpmToPercent(int rpm, int maxRpm) {
+  if (maxRpm <= 0 || rpm == 0) return 0;
+  int percent = int(std::lround(double(rpm) * 100.0 / double(maxRpm)));
+  percent = qBound(-100, percent, 100);
+  if (percent == 0) percent = rpm > 0 ? 1 : -1;
+  return percent;
+}
+
+int percentToRpm(int percent, int maxRpm) {
+  if (maxRpm <= 0 || percent == 0) return 0;
+  int rpm = int(std::lround(double(percent) * double(maxRpm) / 100.0));
+  rpm = qBound(-maxRpm, rpm, maxRpm);
+  if (rpm == 0) rpm = percent > 0 ? 1 : -1;
+  return rpm;
+}
 
 QString axisName(int axis) {
   return QString::fromLatin1(axis == 0 ? "X" : axis == 1 ? "Y" : "Z");
@@ -140,13 +160,16 @@ ClampMotorSettingsWidget::ClampMotorSettingsWidget(QWidget* parent) : QWidget(pa
   )"));
   auto* layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
+  // 固定分行、不自动换行：避免打开页面时按宽度重新折行导致整页高度跳动。
   auto* hint = new QLabel(QStringLiteral(
-      "按 X/Y/Z 轴设置数量，再逐台选择通信方式、端口和 ID。同一轴可混用不同协议；"
-      "共用总线的电机填写相同端口及波特率。端口留空表示未配置。修改后请保存再控制。"));
-  hint->setWordWrap(true);
+      "按 X/Y/Z 轴设置数量，再逐台选择通信方式、端口和 ID。\n"
+      "同一轴可混用不同协议；共用总线的电机填写相同端口及波特率。\n"
+      "端口留空表示未配置。修改后请保存再控制。"));
+  hint->setWordWrap(false);
   layout->addWidget(hint);
   auto* axes = new QTabWidget;
   axes->setObjectName(QStringLiteral("clampAxesTabs"));
+  axesTabs_ = axes;
   layout->addWidget(axes);
   for (int axis = 0; axis < 3; ++axis) {
     auto* page = new QWidget;
@@ -171,6 +194,7 @@ ClampMotorSettingsWidget::ClampMotorSettingsWidget(QWidget* parent) : QWidget(pa
             this, [this, axis](int count) {
       if (loading_) return;
       resizeAxis(axis, count);
+      updateStableTabHeights();
       notifyEdited();
     });
   }
@@ -254,9 +278,12 @@ void ClampMotorSettingsWidget::beginRecordLimit(MotorForm* f, bool upper) {
   }
   QTimer::singleShot(1200, this, [this, key, axis, index] {
     if (!pendingLimitRecords_.remove(key)) return;
-    if (index < forms_[axis].size())
-      forms_[axis][index]->limitStatus->setText(
-          QStringLiteral("读取位置超时：请确认已保存配置、已连接电机，且协议支持位置读取（MWD CAN / ZDT CAN）"));
+    if (index < forms_[axis].size()) {
+      auto* status = forms_[axis][index]->limitStatus;
+      status->setText(QStringLiteral("读取位置超时"));
+      status->setToolTip(QStringLiteral(
+          "读取位置超时：请确认已保存配置、已连接电机，且协议支持位置读取（MWD CAN / ZDT CAN）"));
+    }
   });
 }
 
@@ -264,8 +291,10 @@ void ClampMotorSettingsWidget::updateLimitStatus(MotorForm* f) {
   const auto text = [](bool enabled, double degrees) {
     return enabled ? QStringLiteral("%1°").arg(degrees, 0, 'f', 2) : QStringLiteral("未设置");
   };
-  f->limitStatus->setText(QStringLiteral("上限 %1 / 下限 %2（电机角度）")
-      .arg(text(f->upperLimitEnabled, f->upperLimit), text(f->lowerLimitEnabled, f->lowerLimit)));
+  // 固定两行、不自动换行：数值变化时高度不变。
+  f->limitStatus->setText(QStringLiteral("上限 %1 / 下限 %2\n（电机角度）")
+      .arg(text(f->upperLimitEnabled, f->upperLimit),
+           text(f->lowerLimitEnabled, f->lowerLimit)));
 }
 
 void ClampMotorSettingsWidget::applyLimitsNow(int axis, int index, MotorForm* f) {
@@ -350,38 +379,41 @@ void ClampMotorSettingsWidget::updateMode(MotorForm* f) {
 void ClampMotorSettingsWidget::addMotor(int axis, const ClampMotorSettings& motor) {
   auto* f = new MotorForm;
   f->page = new QWidget;
-  f->form = new QFormLayout(f->page);
+  auto* pageLayout = new QVBoxLayout(f->page);
+  pageLayout->setContentsMargins(0, 0, 0, 0);
+  pageLayout->setSpacing(0);
+  f->form = new QFormLayout;
+  pageLayout->addLayout(f->form);
+  pageLayout->addStretch(1);
   f->mode = new QComboBox;
   for (auto mode : {ClampCommunicationMode::TtCanopen, ClampCommunicationMode::MwdRs485,
                     ClampCommunicationMode::MwdCan, ClampCommunicationMode::ZdtCan})
     f->mode->addItem(clampModeName(mode), clampModeKey(mode));
-  f->mode->setCurrentIndex(f->mode->findData(clampModeKey(motor.communicationMode)));
   f->form->addRow(QStringLiteral("通信方式"), f->mode);
   f->id = new QSpinBox;
   // 电机 ID 是总线寻址整数，只能按 1 步进拖动。
   f->form->addRow(QStringLiteral("电机 ID"), pa1664::ui::paramSliderField(f->id));
   f->alias = new QLineEdit;
   f->alias->setPlaceholderText(QStringLiteral("可选，主控页面显示此名称"));
-  f->alias->setText(motor.alias);
   f->form->addRow(QStringLiteral("别名"), f->alias);
-  f->gearRatio = new QDoubleSpinBox;
-  f->gearRatio->setRange(0.001, 10000.0);
-  f->gearRatio->setDecimals(3);
-  f->gearRatio->setSuffix(QStringLiteral(" mm/圈"));
-  f->gearRatio->setValue(motor.gearRatio);
-  f->gearRatio->setToolTip(QStringLiteral("电机转一圈，探头实际移动的距离"));
-  f->form->addRow(QStringLiteral("传动比"), pa1664::ui::paramSliderField(f->gearRatio));
+  f->maximumRpm = new QSpinBox;
+  f->maximumRpm->setRange(1, 3000);
+  f->maximumRpm->setSuffix(QStringLiteral(" RPM"));
+  f->maximumRpm->setToolTip(QStringLiteral(
+      "前架电机手动控制滑块的满量程最大转动速度（0 到该值）；"
+      "同时决定 100% 速度对应的电机转速。"));
+  f->form->addRow(QStringLiteral("最大转动速度"),
+                  pa1664::ui::paramSliderField(f->maximumRpm));
   auto* limitRow = new QHBoxLayout;
   f->recordUpper = new QPushButton(QStringLiteral("记录上限位"));
   f->recordLower = new QPushButton(QStringLiteral("记录下限位"));
   auto* clearLimits = new QPushButton(QStringLiteral("清除限位"));
   f->limitStatus = new QLabel(QStringLiteral("未设置限位"));
-  f->limitStatus->setStyleSheet(QStringLiteral("color:#52606d;"));
+  f->limitStatus->setStyleSheet(QStringLiteral("color:#52606d; font-size:11px;"));
   f->limitStatus->setWordWrap(true);
-  f->upperLimit = motor.upperLimit;
-  f->lowerLimit = motor.lowerLimit;
-  f->upperLimitEnabled = motor.upperLimitEnabled;
-  f->lowerLimitEnabled = motor.lowerLimitEnabled;
+  f->limitStatus->setMinimumWidth(130);
+  f->limitStatus->setFixedHeight(f->limitStatus->fontMetrics().lineSpacing() * 2 + 4);
+  f->limitStatus->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
   f->recordUpper->setToolTip(QStringLiteral("先在手动控制里把电机移动到上限位置，再点击记录"));
   f->recordLower->setToolTip(QStringLiteral("先在手动控制里把电机移动到下限位置，再点击记录"));
   limitRow->addWidget(f->recordUpper);
@@ -412,7 +444,6 @@ void ClampMotorSettingsWidget::addMotor(int axis, const ClampMotorSettings& moto
   f->port = new QComboBox;
   f->port->setEditable(true);
   populatePorts(f->port);
-  selectPort(f->port, motor.serialPort);
   f->form->addRow(QStringLiteral("串口 / CAN 适配器"), f->port);
   f->baud = new QComboBox;
   f->form->addRow(QStringLiteral("串口 / 适配器波特率"), f->baud);
@@ -424,37 +455,24 @@ void ClampMotorSettingsWidget::addMotor(int axis, const ClampMotorSettings& moto
   f->firmware->addItem(QStringLiteral("X 固件（速度 0.1 RPM）"), int(ZdtFirmware::X));
   f->firmware->addItem(QStringLiteral("Emm 固件（速度 1 RPM）"), int(ZdtFirmware::Emm));
   zdtForm->addRow(QStringLiteral("驱动器固件"), f->firmware);
-  f->maximumRpm = new QSpinBox;
-  f->maximumRpm->setRange(1, 3000);
-  f->maximumRpm->setSuffix(QStringLiteral(" RPM"));
-  zdtForm->addRow(QStringLiteral("100% 对应转速"),
-                  pa1664::ui::paramSliderField(f->maximumRpm));
   f->acceleration = new QSpinBox;
   zdtForm->addRow(QStringLiteral("加速度"),
                   pa1664::ui::paramSliderField(f->acceleration));
   auto* note = new QLabel(QStringLiteral(
+      "驱动器需设置 CAN、自由协议及固定校验 6B。\n"
+      "使用 PCAN / candleLight 或扩展帧 SLCAN，先关闭占用通道的程序。\n"
+      "X 加速度单位 RPM/s；Emm 0–255 档且需关闭“速度缩小 10 倍”。\n"
+      "加速度 0 为直接启动。CAN 83.333 kbit/s 暂不支持。"));
+  note->setWordWrap(false);
+  note->setToolTip(QStringLiteral(
       "驱动器需设置 CAN、自由协议及固定校验 6B，使用 PCAN、candleLight（candle0 等）"
       "或支持扩展帧的 SLCAN 适配器。请先关闭占用通道的其他控制程序。"
       "X 加速度单位为 RPM/s；Emm 为 0–255 档，且需关闭“速度缩小 10 倍”选项。"
       "加速度 0 为直接启动。CAN 83.333 kbit/s 暂不支持。"));
-  note->setWordWrap(true);
   zdtForm->addRow(note);
   f->form->addRow(f->zdt);
-  updateMode(f);
-  f->id->setValue(motor.motorId);
-  selectNumber(f->sign, motor.sign);
-  selectNumber(f->baud, motor.serialBaudRate);
-  selectNumber(f->bitrate, motor.canBitrate);
-  selectNumber(f->firmware, int(motor.zdtFirmware));
-  f->maximumRpm->setValue(motor.zdtMaximumSpeedRpm);
-  f->acceleration->setRange(0, motor.zdtFirmware == ZdtFirmware::X ? 65535 : 255);
-  f->acceleration->setValue(motor.zdtAcceleration);
-  pa1664::ui::refreshParamSlider(f->acceleration);
-  updateLimitStatus(f);
-  forms_[axis].append(f);
-  tabs_[axis]->addTab(f->page, axisName(axis) + QString::number(forms_[axis].size()));
   connect(f->mode, QOverload<int>::of(&QComboBox::currentIndexChanged),
-          this, [this, f] { updateMode(f); notifyEdited(); });
+          this, [this, f] { updateMode(f); updateStableTabHeights(); notifyEdited(); });
   connect(f->firmware, QOverload<int>::of(&QComboBox::currentIndexChanged),
           this, [this, f] {
     const bool x = f->firmware->currentData().toInt() == int(ZdtFirmware::X);
@@ -473,8 +491,120 @@ void ClampMotorSettingsWidget::addMotor(int axis, const ClampMotorSettings& moto
     connect(box, QOverload<int>::of(&QSpinBox::valueChanged),
             this, [this] { notifyEdited(); });
   connect(f->alias, &QLineEdit::textChanged, this, [this] { notifyEdited(); });
-  connect(f->gearRatio, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
-          this, [this] { notifyEdited(); });
+  applyMotor(f, motor);
+  forms_[axis].append(f);
+  tabs_[axis]->addTab(f->page, axisName(axis) + QString::number(forms_[axis].size()));
+}
+
+void ClampMotorSettingsWidget::applyMotor(MotorForm* f, const ClampMotorSettings& motor) {
+  if (!f) return;
+  const bool previousLoading = loading_;
+  loading_ = true;
+  f->gearRatio = motor.gearRatio;
+  f->upperLimit = motor.upperLimit;
+  f->lowerLimit = motor.lowerLimit;
+  f->upperLimitEnabled = motor.upperLimitEnabled;
+  f->lowerLimitEnabled = motor.lowerLimitEnabled;
+  {
+    const QSignalBlocker blocker(f->mode);
+    const int index = f->mode->findData(clampModeKey(motor.communicationMode));
+    f->mode->setCurrentIndex(index >= 0 ? index : 0);
+  }
+  {
+    const QSignalBlocker blocker(f->port);
+    selectPort(f->port, motor.serialPort);
+  }
+  updateMode(f);
+  {
+    const QSignalBlocker blocker(f->id);
+    f->id->setValue(qBound(1, motor.motorId, f->id->maximum()));
+  }
+  pa1664::ui::refreshParamSlider(f->id);
+  {
+    const QSignalBlocker blocker(f->alias);
+    f->alias->setText(motor.alias);
+  }
+  {
+    const QSignalBlocker blocker(f->maximumRpm);
+    f->maximumRpm->setValue(qBound(1, motor.maximumSpeedRpm, 3000));
+  }
+  pa1664::ui::refreshParamSlider(f->maximumRpm);
+  {
+    const QSignalBlocker blocker(f->sign);
+    selectNumber(f->sign, motor.sign);
+  }
+  {
+    const QSignalBlocker blocker(f->baud);
+    selectNumber(f->baud, motor.serialBaudRate);
+  }
+  {
+    const QSignalBlocker blocker(f->bitrate);
+    selectNumber(f->bitrate, motor.canBitrate);
+  }
+  {
+    const QSignalBlocker blocker(f->firmware);
+    selectNumber(f->firmware, int(motor.zdtFirmware));
+  }
+  {
+    const QSignalBlocker blocker(f->acceleration);
+    f->acceleration->setRange(
+        0, motor.zdtFirmware == ZdtFirmware::X ? 65535 : 255);
+    f->acceleration->setValue(motor.zdtAcceleration);
+  }
+  pa1664::ui::refreshParamSlider(f->acceleration);
+  updateLimitStatus(f);
+  loading_ = previousLoading;
+}
+
+void ClampMotorSettingsWidget::updateStableTabHeights() {
+  if (!axesTabs_) return;
+  const bool updates = updatesEnabled();
+  setUpdatesEnabled(false);
+  std::array<int, 3> needed{};
+  for (int axis = 0; axis < 3; ++axis) {
+    const auto setRowVisible = [](MotorForm* f, QWidget* field, bool visible) {
+      field->setVisible(visible);
+      if (QWidget* label = f->form->labelForField(field))
+        label->setVisible(visible);
+    };
+    // 先按「最全」的可见行测高：串口波特率即使当前被原生 CAN 隐藏也预留
+    // 一行，端口异步刷新不再改变页高；ZDT 页按是否 ZDT 模式决定是否计入。
+    for (MotorForm* f : forms_[axis]) {
+      const auto mode = clampModeFromKey(f->mode->currentData().toString());
+      const bool zdt = mode == ClampCommunicationMode::ZdtCan;
+      setRowVisible(f, f->baud, true);
+      setRowVisible(f, f->bitrate, true);
+      f->zdt->setVisible(zdt);
+      f->form->invalidate();
+      if (f->page->layout()) f->page->layout()->invalidate();
+    }
+    needed[axis] = tabs_[axis]->count() > 0
+        ? tabs_[axis]->sizeHint().height()
+        : tabs_[axis]->tabBar()->sizeHint().height() + 12;
+    for (MotorForm* f : forms_[axis]) {
+      const auto mode = clampModeFromKey(f->mode->currentData().toString());
+      const bool rs485 = mode == ClampCommunicationMode::MwdRs485;
+      const bool zdt = mode == ClampCommunicationMode::ZdtCan;
+      const bool nativeCan = CandleCanAdapter::isCandlePort(selectedPort(f->port)) ||
+          PcanCanAdapter::isPcanPort(selectedPort(f->port));
+      setRowVisible(f, f->baud, !nativeCan);
+      setRowVisible(f, f->bitrate, !rs485);
+      f->zdt->setVisible(zdt);
+      f->form->invalidate();
+      if (f->page->layout()) f->page->layout()->invalidate();
+    }
+  }
+  const int maxTabHeight = std::max({needed[0], needed[1], needed[2]});
+  for (int axis = 0; axis < 3; ++axis)
+    tabs_[axis]->setFixedHeight(maxTabHeight);
+  for (int axis = 0; axis < 3; ++axis) {
+    QWidget* page = axesTabs_->widget(axis);
+    if (page && page->layout()) page->layout()->invalidate();
+  }
+  const int outerHeight = axesTabs_->sizeHint().height();
+  if (outerHeight > 0)
+    axesTabs_->setFixedHeight(outerHeight);
+  setUpdatesEnabled(updates);
 }
 
 void ClampMotorSettingsWidget::resizeAxis(int axis, int count) {
@@ -520,13 +650,15 @@ ClampMotorAxes ClampMotorSettingsWidget::settings() const {
       motor.motorId = f->id->value();
       motor.sign = f->sign->currentData().toInt();
       motor.alias = f->alias->text().trimmed();
-      motor.gearRatio = f->gearRatio->value();
+      // 传动比字段已从本表单移到「最大转动速度」；旧值原样保留，
+      // 避免修改其他参数保存时把探头间距页的传动比覆盖回默认值。
+      motor.gearRatio = f->gearRatio;
       motor.upperLimit = f->upperLimit;
       motor.lowerLimit = f->lowerLimit;
       motor.upperLimitEnabled = f->upperLimitEnabled;
       motor.lowerLimitEnabled = f->lowerLimitEnabled;
       motor.zdtFirmware = ZdtFirmware(f->firmware->currentData().toInt());
-      motor.zdtMaximumSpeedRpm = f->maximumRpm->value();
+      motor.maximumSpeedRpm = f->maximumRpm->value();
       motor.zdtAcceleration = f->acceleration->value();
       axes[axis].append(motor);
     }
@@ -541,13 +673,42 @@ void ClampMotorSettingsWidget::setSettings(const ClampMotorAxes& axes) {
     for (int index = 0; index < axes[axis].size(); ++index)
       if (current[axis][index].alias != axes[axis][index].alias) { same = false; break; }
   if (same) return;
+  const bool updates = updatesEnabled();
+  setUpdatesEnabled(false);
   loading_ = true;
+  // 原地更新现有表单，不再整页删除重建：保留当前轴/电机页签与滚动位置，
+  // 避免远程快照同步配置时界面闪动或跳位。
+  const int outerTab = axesTabs_ ? axesTabs_->currentIndex() : 0;
+  std::array<int, 3> innerTabs = {0, 0, 0};
+  for (int axis = 0; axis < 3; ++axis)
+    innerTabs[axis] = tabs_[axis] ? tabs_[axis]->currentIndex() : 0;
   for (int axis = 0; axis < 3; ++axis) {
-    resizeAxis(axis, 0);
-    for (const auto& motor : axes[axis]) addMotor(axis, motor);
-    counts_[axis]->setValue(forms_[axis].size());
+    const int desired = qMin(int(axes[axis].size()),
+                             DriveSettings::kMaximumClampMotorsPerAxis);
+    while (forms_[axis].size() > desired) {
+      auto* f = forms_[axis].takeLast();
+      tabs_[axis]->removeTab(tabs_[axis]->count() - 1);
+      delete f->page;
+      delete f;
+    }
+    const int existing = forms_[axis].size();
+    for (int index = 0; index < existing; ++index)
+      applyMotor(forms_[axis][index], axes[axis][index]);
+    for (int index = existing; index < desired; ++index)
+      addMotor(axis, axes[axis][index]);
+    {
+      const QSignalBlocker blocker(counts_[axis]);
+      counts_[axis]->setValue(forms_[axis].size());
+    }
+    if (tabs_[axis]->count() > 0)
+      tabs_[axis]->setCurrentIndex(
+          qBound(0, innerTabs[axis], tabs_[axis]->count() - 1));
   }
+  if (axesTabs_)
+    axesTabs_->setCurrentIndex(qBound(0, outerTab, axesTabs_->count() - 1));
+  updateStableTabHeights();
   loading_ = false;
+  setUpdatesEnabled(updates);
 }
 
 void ClampMotorSettingsWidget::setSyncEnabled(int axis, bool enabled) {
@@ -566,6 +727,7 @@ void ClampMotorSettingsWidget::refreshPorts() {
       populatePorts(form->port);
       updateMode(form);
     }
+  updateStableTabHeights();
 }
 
 void ClampMotorSettingsWidget::setAvailablePorts(const QStringList& ids,
@@ -593,6 +755,7 @@ void ClampMotorSettingsWidget::setAvailablePorts(const QStringList& ids,
       updateMode(form);
     }
   }
+  updateStableTabHeights();
 }
 
 ClampMotorControlWidget::ClampMotorControlWidget(ClampMotorController* controller,
@@ -618,8 +781,8 @@ ClampMotorControlWidget::ClampMotorControlWidget(ClampMotorController* controlle
       height: 8px; background: #d7e2ee; border-radius: 4px;
     }
     #clampMotorControls QSlider#clampMotorSpeed::handle:horizontal {
-      width: 24px; margin: -10px 0; background: #1769aa;
-      border: 1px solid #0e4d7c; border-radius: 12px;
+      width: 28px; margin: -10px 0; background: #1769aa;
+      border: 1px solid #0e4d7c; border-radius: 14px;
     }
     #clampMotorControls QSlider#clampMotorSpeed::handle:horizontal:hover {
       background: #2586c8;
@@ -678,6 +841,7 @@ void ClampMotorControlWidget::setRemoteMode(bool remote) {
 
 void ClampMotorControlWidget::setRemoteSettings(
     const ClampMotorAxes& axes, const std::array<bool, 3>& syncEnabled) {
+  if (remoteAxes_ == axes && remoteSyncEnabled_ == syncEnabled) return;
   remoteAxes_ = axes;
   remoteSyncEnabled_ = syncEnabled;
   if (remote_) rebuild();
@@ -694,17 +858,32 @@ void ClampMotorControlWidget::applyLimitReached(int axis, int index,
   onLimitReached(axis, index, upper);
 }
 
+void ClampMotorControlWidget::updateSpeedLabel(int key, int rpm) {
+  auto label = speedLabels_.value(key);
+  if (!label) return;
+  if (rpm == 0) {
+    label->setText(QStringLiteral("0 RPM"));
+    return;
+  }
+  label->setText(QStringLiteral("%1%2 RPM")
+      .arg(rpm > 0 ? QStringLiteral("+") : QStringLiteral("-"))
+      .arg(rpm > 0 ? rpm : -rpm));
+}
+
 void ClampMotorControlWidget::applyExternalJog(int axis, int index, int percent) {
   const int key = axis * 1000 + index;
   auto slider = sliders_.value(key);
   if (!slider || !slider->isEnabled()) return;
   const int bounded = qBound(-100, percent, 100);
-  if (slider->value() != bounded) {
+  const int maxRpm = qMax(1, slider->property("maxRpm").toInt());
+  const int rpm = percentToRpm(bounded, maxRpm);
+  if (slider->value() != rpm) {
     // 只做视觉同步，屏蔽 valueChanged：那条链路里带同轴“同步运动”扇出，
     // 摇杆驱动单个电机（如 X2）时不能顺带把同轴其它电机拖走。
     const QSignalBlocker blocker(slider);
-    slider->setValue(bounded);
+    slider->setValue(rpm);
   }
+  updateSpeedLabel(key, rpm);
   if (bounded != 0) {
     if (auto hint = limitHints_.value(key)) {
       hint->clear();
@@ -761,6 +940,7 @@ void ClampMotorControlWidget::onLimitReached(int axis, int index, bool upper) {
     const QSignalBlocker blocker(slider);
     slider->setValue(0);
   }
+  updateSpeedLabel(key, 0);
 }
 
 void ClampMotorControlWidget::rebuild() {
@@ -779,6 +959,7 @@ void ClampMotorControlWidget::rebuild() {
   grid->setVerticalSpacing(8);
   grid->setColumnStretch(2, 1);
   sliders_.clear();
+  speedLabels_.clear();
   limitHints_.clear();
   int row = 0;
   DriveSettings snapshot;
@@ -794,6 +975,7 @@ void ClampMotorControlWidget::rebuild() {
     auto group = std::make_shared<QVector<QPointer<QSlider>>>();
     for (int index = 0; index < axes[axis].size(); ++index, ++row) {
       const auto& motor = axes[axis][index];
+      const int maxRpm = qBound(1, motor.maximumSpeedRpm, 3000);
       const QString defaultName = QStringLiteral("%1%2").arg(axisName(axis)).arg(index + 1);
       const QString name = motor.alias.trimmed().isEmpty()
           ? QStringLiteral("%1 · ID %2\n%3").arg(defaultName).arg(motor.motorId)
@@ -810,37 +992,52 @@ void ClampMotorControlWidget::rebuild() {
       plus->setAlignment(Qt::AlignCenter);
       auto* slider = new JogSlider;
       slider->setObjectName(QStringLiteral("clampMotorSpeed"));
-      slider->setRange(-100, 100);
-      slider->setSingleStep(5);
-      slider->setPageStep(10);
+      slider->setProperty("maxRpm", maxRpm);
+      slider->setRange(-maxRpm, maxRpm);
+      slider->setSingleStep(qMax(1, maxRpm / 100));
+      slider->setPageStep(qMax(1, maxRpm / 10));
       slider->setMinimumWidth(240);
       slider->setFixedHeight(40);
       slider->setAccessibleName(QStringLiteral("%1 电机双向点动").arg(name));
       slider->setToolTip(QStringLiteral(
-          "滑块离中心的拖动幅度就是运行速度：向左负向、向右正向；松开即停止"));
+          "滑块范围 -%1 ~ +%1 RPM（0 为停止）：向左负向、向右正向；松开即停止").arg(maxRpm));
+      auto* speedLabel = new QLabel(QStringLiteral("0 RPM"));
+      speedLabel->setObjectName(QStringLiteral("clampMotorSpeedValue"));
+      speedLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+      speedLabel->setMinimumWidth(82);
       grid->addWidget(minus, row, 1);
       grid->addWidget(slider, row, 2);
       grid->addWidget(plus, row, 3);
+      grid->addWidget(speedLabel, row, 4);
       auto* limitHint = new QLabel;
       limitHint->setStyleSheet(QStringLiteral("color: #c62828; font-size: 12px;"));
       limitHint->setMinimumWidth(72);
-      grid->addWidget(limitHint, row, 4);
+      grid->addWidget(limitHint, row, 5);
       const int key = axis * 1000 + index;
       sliders_.insert(key, slider);
+      speedLabels_.insert(key, speedLabel);
       limitHints_.insert(key, limitHint);
       const bool sync = syncEnabled[axis];
       connect(slider, &QSlider::valueChanged, this,
-              [this, axis, index, slider, group, sync, limitHint](int percent) {
+              [this, axis, index, slider, group, sync, limitHint](int rpm) {
+        const int maxRpm = qMax(1, slider->property("maxRpm").toInt());
+        const int key = axis * 1000 + index;
+        updateSpeedLabel(key, rpm);
         // Clear first; the controller re-emits limitReached synchronously if still blocked.
-        if (percent != 0) {
+        if (rpm != 0) {
           limitHint->clear();
           limitHint->setProperty("limitDirection", 0);
         }
+        const int percent = rpmToPercent(rpm, maxRpm);
         queueMotorSpeed(axis, index, percent);
         if (!sync || syncing_) return;
         syncing_ = true;
         for (const auto& other : *group)
-          if (other && other != slider && other->isEnabled()) other->setValue(percent);
+          if (other && other != slider && other->isEnabled()) {
+            const int otherMax = qMax(1, other->property("maxRpm").toInt());
+            const int otherRpm = percentToRpm(percent, otherMax);
+            if (other->value() != otherRpm) other->setValue(otherRpm);
+          }
         syncing_ = false;
       });
       connect(slider, &QSlider::sliderReleased, slider, [slider] { slider->setValue(0); });
@@ -855,9 +1052,12 @@ void ClampMotorControlWidget::rebuild() {
 }
 
 void ClampMotorControlWidget::resetControls() {
-  for (auto* slider : findChildren<QSlider*>(QStringLiteral("clampMotorSpeed"))) {
-    const QSignalBlocker blocker(slider);
-    slider->setValue(0);
+  for (auto it = sliders_.constBegin(); it != sliders_.constEnd(); ++it) {
+    if (auto slider = it.value()) {
+      const QSignalBlocker blocker(slider);
+      slider->setValue(0);
+    }
+    updateSpeedLabel(it.key(), 0);
   }
 }
 

@@ -544,6 +544,22 @@ class PA1664_API RobotApi {
   Result requestPeripheralsSnapshot();               // robot.peripherals.snapshot
   Result requestSerialPorts();                       // robot.peripherals.serialPorts
 
+  // ---- 运维：远程更新小车端 Host 程序 -----------------------------------
+  // 上传 Inno Setup 安装包（EncryptedPA1664RobotHost_Setup_v*.exe，需有 MZ
+  // 头、≤512 MB）到小车主机的运维端口（controlPort + 4）。本函数同步完成
+  // 文件校验后即返回，真正上传在后台进行：进度走 hostUpdateProgressHandler，
+  // 最终结果走 hostUpdateResultHandler。走独立运维线程，主控制通道卡死时也
+  // 可用；上传中可调用 cancelHostUpdate() 取消。请停机状态下操作。
+  Result updateHost(const std::string& installerPath);
+  void cancelHostUpdate();
+  // 进度：sentBytes/totalBytes；完成时也会回调一次 (total, total)。
+  void setHostUpdateProgressHandler(
+      std::function<void(std::uint64_t sentBytes, std::uint64_t totalBytes)>
+          handler);
+  // 结果：accepted=true 表示主机已接收并校验通过、正在覆盖安装并重启。
+  void setHostUpdateResultHandler(
+      std::function<void(bool accepted, const std::string& detail)> handler);
+
   // ---- 通用逃生口 -------------------------------------------------------
   // 直接下发任意已支持的 operation（robot.clamp.* / robot.imu.* /
   // robot.laser.* / ultrasound.* 等），dataJson 为 JSON 对象文本。

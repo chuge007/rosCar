@@ -81,7 +81,7 @@ bool ClampMotorSettings::operator==(const ClampMotorSettings& other) const {
       upperLimit == other.upperLimit && lowerLimit == other.lowerLimit &&
       upperLimitEnabled == other.upperLimitEnabled && lowerLimitEnabled == other.lowerLimitEnabled &&
       zdtFirmware == other.zdtFirmware &&
-      zdtMaximumSpeedRpm == other.zdtMaximumSpeedRpm &&
+      maximumSpeedRpm == other.maximumSpeedRpm &&
       zdtAcceleration == other.zdtAcceleration;
 }
 
@@ -153,10 +153,11 @@ QString DriveSettings::clampValidationError() const {
                            motor.canBitrate == 50000));
       if (!rs485 && !validCanRate)
         return label + QStringLiteral("所选 CAN 波特率不受支持。");
-      if (zdt && (motor.zdtMaximumSpeedRpm < 1 || motor.zdtMaximumSpeedRpm > 3000 ||
-                  motor.zdtAcceleration < 0 ||
+      if (motor.maximumSpeedRpm < 1 || motor.maximumSpeedRpm > 3000)
+        return label + QStringLiteral("最大转动速度必须在 1..3000 RPM 之间。");
+      if (zdt && (motor.zdtAcceleration < 0 ||
                   motor.zdtAcceleration > (motor.zdtFirmware == ZdtFirmware::X ? 65535 : 255)))
-        return label + QStringLiteral("ZDT 速度或加速度超出所选固件范围。");
+        return label + QStringLiteral("ZDT 加速度超出所选固件范围。");
       if (motor.serialPort.trimmed().isEmpty())
         continue;
       const QString key = pcan ? pcanId : motor.serialPort.trimmed();
@@ -330,7 +331,9 @@ void DriveSettings::save(QSettings& settings) const {
       settings.setValue(QStringLiteral("lowerLimitEnabled"), motor.lowerLimitEnabled);
       settings.setValue(QStringLiteral("zdtFirmware"),
                         motor.zdtFirmware == ZdtFirmware::X ? "x" : "emm");
-      settings.setValue(QStringLiteral("zdtMaximumSpeedRpm"), motor.zdtMaximumSpeedRpm);
+      settings.setValue(QStringLiteral("maximumSpeedRpm"), motor.maximumSpeedRpm);
+      // 兼容仍读取旧键的外部 SDK / 旧主机版本。
+      settings.setValue(QStringLiteral("zdtMaximumSpeedRpm"), motor.maximumSpeedRpm);
       settings.setValue(QStringLiteral("zdtAcceleration"), motor.zdtAcceleration);
     }
     settings.endArray();
@@ -487,7 +490,10 @@ DriveSettings DriveSettings::load(QSettings& settings) {
         motor.lowerLimitEnabled = settings.value(QStringLiteral("lowerLimitEnabled"), false).toBool();
         motor.zdtFirmware = settings.value(QStringLiteral("zdtFirmware"), "x").toString()
                 == QStringLiteral("emm") ? ZdtFirmware::Emm : ZdtFirmware::X;
-        motor.zdtMaximumSpeedRpm = settings.value(QStringLiteral("zdtMaximumSpeedRpm"), 100).toInt();
+        const int legacyMaximumRpm =
+            settings.value(QStringLiteral("zdtMaximumSpeedRpm"), 100).toInt();
+        motor.maximumSpeedRpm = settings.value(
+            QStringLiteral("maximumSpeedRpm"), legacyMaximumRpm).toInt();
         motor.zdtAcceleration = settings.value(
             QStringLiteral("zdtAcceleration"), motor.zdtFirmware == ZdtFirmware::X ? 1000 : 10).toInt();
         value.clampMotors[axis].append(motor);

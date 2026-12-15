@@ -87,10 +87,21 @@ ProbeAdjustmentPanel::ProbeAdjustmentPanel(
     m_spacingMotorCombo = new QComboBox;
     motorRow->addWidget(m_spacingMotorCombo, 1);
     spacingLayout->addLayout(motorRow);
+    auto *ratioRow = new QHBoxLayout;
+    ratioRow->addWidget(new QLabel(QStringLiteral("传动比(mm/圈)：")));
+    m_spacingGearSpin = new QDoubleSpinBox;
+    m_spacingGearSpin->setRange(0.001, 10000.0);
+    m_spacingGearSpin->setDecimals(3);
+    m_spacingGearSpin->setSuffix(QStringLiteral(" mm/圈"));
+    m_spacingGearSpin->setValue(10.0);
+    m_spacingGearSpin->setToolTip(QStringLiteral(
+        "本页独立的换算传动比：电机转一圈（360°）丝杆带动探头前进多少毫米。"
+        "(目标间距 − 最小间距) ÷ 传动比 = 电机需转的圈数，再 × 360° 得到目标角度；"
+        "不关联小车配置里的最大转动速度，也不会改动电机参数。"));
+    ratioRow->addWidget(pa1664::ui::paramSliderField(m_spacingGearSpin), 1);
+    spacingLayout->addLayout(ratioRow);
     auto *infoRow = new QHBoxLayout;
-    m_spacingGearLabel = new QLabel(QStringLiteral("传动比: --"));
     m_spacingProtocolLabel = new QLabel(QStringLiteral("协议: --"));
-    infoRow->addWidget(m_spacingGearLabel);
     infoRow->addWidget(m_spacingProtocolLabel);
     infoRow->addStretch();
     spacingLayout->addLayout(infoRow);
@@ -147,8 +158,9 @@ ProbeAdjustmentPanel::ProbeAdjustmentPanel(
     calibrateRow->addStretch();
     spacingLayout->addLayout(calibrateRow);
     auto *calibrateHint = new QLabel(QStringLiteral(
-        "传动比＝电机转一圈（360°）探头实际走的距离。铭牌给的是丝杠螺距，电机带减速器时要除以减速比；"
-        "不确定就实测一次：先“移动到间距”让探头走一段，量出从零点起的实际行程填到上面，点“按实测修正传动比”。"));
+        "换算：目标间距与最小间距的差值 ÷ 传动比 = 电机要转的圈数（再 ×360° 得到目标角度）。"
+        "传动比＝电机转一圈（360°）丝杆带动探头前进的距离，只在本页保存和使用，不关联小车配置；"
+        "铭牌给的是丝杠螺距，电机带减速器时要除以减速比；也可以填实测行程后点“按实测修正传动比”。"));
     calibrateHint->setWordWrap(true);
     spacingLayout->addWidget(calibrateHint);
     layout->addWidget(spacing);
@@ -399,6 +411,29 @@ ProbeAdjustmentPanel::ProbeAdjustmentPanel(
     connect(m_moveToSpacingButton, &QPushButton::clicked, this, &ProbeAdjustmentPanel::onMoveToSpacing);
     connect(m_calibrateRatioButton, &QPushButton::clicked, this,
             &ProbeAdjustmentPanel::onCalibrateGearRatio);
+    connect(m_spacingGearSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+            this, [this](double value) {
+        if (m_refreshingSpacingMotors || !(value > 0.0) || !qIsFinite(value)) return;
+        if (qFuzzyCompare(value + 1.0, m_spacingGearRatio + 1.0)) return;
+        m_spacingGearRatio = value;
+        saveSpacingSettings();
+        double current = 0.0;
+        if (m_spacingZeroValid && knownSpacingPosition(&current)) {
+            const double spacing = m_minSpacingSpin->value() +
+                m_spacingDirection * (current - m_spacingZeroDegrees) / 360.0 *
+                    m_spacingGearRatio;
+            m_currentSpacingLabel->setText(QStringLiteral("%1 mm（电机 %2°）")
+                                               .arg(spacing, 0, 'f', 2)
+                                               .arg(current, 0, 'f', 2));
+        }
+        AppLogger::write(
+            QStringLiteral("PROBE.SPACING"),
+            QStringLiteral("event=gear_ratio_change axis=%1 index=%2 ratio=%3")
+                .arg(m_spacingMotorAxis).arg(m_spacingMotorIndex + 1)
+                .arg(m_spacingGearRatio, 0, 'f', 4));
+        m_status->setText(QStringLiteral("传动比已改为 %1 mm/圈（只影响本页间距换算）")
+                              .arg(m_spacingGearRatio, 0, 'f', 3));
+    });
     connect(m_minSpacingSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
             this, [this] { saveSpacingSettings(); });
     connect(m_targetSpacingSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
@@ -567,11 +602,19 @@ void ProbeAdjustmentPanel::onSpacingMotorChanged(int index)
 
     const auto *motor = spacingMotor();
     const bool supported = motor && crawling::ClampMotorController::supportsPosition(*motor);
-    m_spacingGearLabel->setText(motor
-        ? QStringLiteral("传动比: %1 mm/圈").arg(motor->gearRatio, 0, 'f', 3)
-        : QStringLiteral("传动比: --"));
-    m_spacingGearLabel->setToolTip(QStringLiteral(
-        "每 360° 电机多圈角度对应的探头行程；带减速器时＝丝杠螺距 ÷ 减速比"));
+    // 传动比是本页独立的间距换算参数（mm/圈），按控制电机保存在 probeSpacing 分组，
+    // 不读写小车配置里的电机参数；首次升级时沿用旧版电机配置里的 gearRatio 作为初值。
+    const double fallbackRatio = motor ? motor->gearRatio : 10.0;
+    m_spacingGearRatio = store.value(prefix + QStringLiteral("gearRatio"),
+                                     fallbackRatio).toDouble();
+    if (!qIsFinite(m_spacingGearRatio) || m_spacingGearRatio <= 0.0)
+        m_spacingGearRatio = 10.0;
+    {
+        const QSignalBlocker blocker(m_spacingGearSpin);
+        m_spacingGearSpin->setValue(m_spacingGearRatio);
+    }
+    pa1664::ui::refreshParamSlider(m_spacingGearSpin);
+    m_spacingGearSpin->setEnabled(motor != nullptr);
     m_spacingProtocolLabel->setText(motor
         ? QStringLiteral("协议: %1%2").arg(crawling::clampModeName(motor->communicationMode),
               supported ? QString() : QStringLiteral("（不支持位置控制）"))
@@ -602,6 +645,7 @@ void ProbeAdjustmentPanel::saveSpacingSettings()
         store.setValue(prefix + QStringLiteral("zeroValid"), m_spacingZeroValid);
         store.setValue(prefix + QStringLiteral("spacingSign"),
                        m_spacingDirection < 0 ? -1 : 1);
+        store.setValue(prefix + QStringLiteral("gearRatio"), m_spacingGearRatio);
     }
     store.setValue(QStringLiteral("minSpacingMm"), m_minSpacingSpin->value());
     store.setValue(QStringLiteral("targetMm"), m_targetSpacingSpin->value());
@@ -641,29 +685,6 @@ void ProbeAdjustmentPanel::requestSpacingPosition()
     }
 }
 
-bool ProbeAdjustmentPanel::persistSpacingMotorSettings()
-{
-    if (m_remoteSession) {
-        m_remoteSession->request(
-            QStringLiteral("robot.clamp.settings.update"),
-            QJsonObject{{QStringLiteral("settings"),
-                         pa1664::remote::driveSettingsToJson(m_settings)}});
-    } else {
-        QSettings store(crawling::DriveSettings::persistentFilePath(),
-                        QSettings::IniFormat);
-        auto latest = crawling::DriveSettings::load(store);
-        latest.clampMotors = m_settings.clampMotors;
-        latest.save(store);
-        store.sync();
-        if (store.status() != QSettings::NoError) return false;
-        m_settings = latest;
-    }
-    m_motorSettings->setSettings(m_settings.clampMotors);
-    m_motorControls->setRemoteSettings(m_settings.clampMotors,
-                                       m_settings.clampMotorSyncEnabled);
-    return true;
-}
-
 void ProbeAdjustmentPanel::onSpacingDirectionChanged(int index)
 {
     if (m_refreshingSpacingMotors || m_spacingMotorAxis < 0 ||
@@ -679,7 +700,8 @@ void ProbeAdjustmentPanel::onSpacingDirectionChanged(int index)
         const auto *motor = spacingMotor();
         if (motor && knownSpacingPosition(&current)) {
             const double spacing = m_minSpacingSpin->value() +
-                m_spacingDirection * (current - m_spacingZeroDegrees) / 360.0 * motor->gearRatio;
+                m_spacingDirection * (current - m_spacingZeroDegrees) / 360.0 *
+                    m_spacingGearRatio;
             m_currentSpacingLabel->setText(QStringLiteral("%1 mm（电机 %2°）")
                                                .arg(spacing, 0, 'f', 2)
                                                .arg(current, 0, 'f', 2));
@@ -750,8 +772,8 @@ void ProbeAdjustmentPanel::onMoveToSpacing()
         m_status->setText(QStringLiteral("尚未设置零点：请将探头移到最小间距后点击“重置零点”"));
         return;
     }
-    if (motor->gearRatio <= 0.0) {
-        m_status->setText(QStringLiteral("传动比必须大于 0，请在前架电机配置中设置"));
+    if (m_spacingGearRatio <= 0.0) {
+        m_status->setText(QStringLiteral("传动比必须大于 0，请在“传动比”中填写电机转一圈的丝杆行程"));
         return;
     }
     const double minimum = m_minSpacingSpin->value();
@@ -763,7 +785,8 @@ void ProbeAdjustmentPanel::onMoveToSpacing()
     }
     if (!ensureSpacingConnection()) return;
     const double sign = m_spacingDirection;
-    const double degrees = m_spacingZeroDegrees + sign * (target - minimum) / motor->gearRatio * 360.0;
+    // 换算：(目标间距 − 最小间距) ÷ 传动比(mm/圈) = 电机需转的圈数，再 ×360° 得目标角度。
+    const double degrees = m_spacingZeroDegrees + sign * (target - minimum) / m_spacingGearRatio * 360.0;
     saveSpacingSettings();
     const int positionKey = m_spacingMotorAxis * 1000 + m_spacingMotorIndex;
     const bool known = m_remoteSession
@@ -779,7 +802,7 @@ void ProbeAdjustmentPanel::onMoveToSpacing()
         QStringLiteral("event=move_request axis=%1 index=%2 min_mm=%3 target_mm=%4 gear_mm_per_rev=%5 "
                        "direction=%6 zero_deg=%7 target_deg=%8 current_deg=%9")
             .arg(m_spacingMotorAxis).arg(m_spacingMotorIndex + 1)
-            .arg(minimum, 0, 'f', 3).arg(target, 0, 'f', 3).arg(motor->gearRatio, 0, 'f', 3)
+            .arg(minimum, 0, 'f', 3).arg(target, 0, 'f', 3).arg(m_spacingGearRatio, 0, 'f', 3)
             .arg(sign < 0 ? QStringLiteral("-") : QStringLiteral("+"))
             .arg(m_spacingZeroDegrees, 0, 'f', 2).arg(degrees, 0, 'f', 2)
             .arg(known ? QString::number(current, 'f', 2) : QStringLiteral("unknown")));
@@ -860,22 +883,19 @@ void ProbeAdjustmentPanel::onCalibrateGearRatio()
                               .arg(ratio, 0, 'f', 4));
         return;
     }
-    const double previous = motor->gearRatio;
-    m_settings.clampMotors[m_spacingMotorAxis][m_spacingMotorIndex].gearRatio = ratio;
-    if (!persistSpacingMotorSettings()) {
-        m_settings.clampMotors[m_spacingMotorAxis][m_spacingMotorIndex].gearRatio = previous;
-        m_status->setText(QStringLiteral("传动比保存失败，配置未改动"));
-        return;
+    const double previous = m_spacingGearRatio;
+    m_spacingGearRatio = ratio;
+    {
+        const QSignalBlocker blocker(m_spacingGearSpin);
+        m_spacingGearSpin->setValue(ratio);
     }
-    const auto *updated = spacingMotor();
-    const double ratioNow = updated ? updated->gearRatio : ratio;
-    m_spacingGearLabel->setText(QStringLiteral("传动比: %1 mm/圈").arg(ratioNow, 0, 'f', 3));
-    if (updated) {
-        const double spacing = m_minSpacingSpin->value() +
-            m_spacingDirection * (current - m_spacingZeroDegrees) / 360.0 * updated->gearRatio;
-        m_currentSpacingLabel->setText(QStringLiteral("%1 mm（电机 %2°）")
-                                           .arg(spacing, 0, 'f', 2).arg(current, 0, 'f', 2));
-    }
+    pa1664::ui::refreshParamSlider(m_spacingGearSpin);
+    saveSpacingSettings();
+    const double ratioNow = m_spacingGearRatio;
+    const double spacing = m_minSpacingSpin->value() +
+        m_spacingDirection * (current - m_spacingZeroDegrees) / 360.0 * ratioNow;
+    m_currentSpacingLabel->setText(QStringLiteral("%1 mm（电机 %2°）")
+                                       .arg(spacing, 0, 'f', 2).arg(current, 0, 'f', 2));
     AppLogger::write(
         QStringLiteral("PROBE.SPACING"),
         QStringLiteral("event=calibrate_gear_ratio axis=%1 index=%2 measured_mm=%3 "
@@ -884,10 +904,9 @@ void ProbeAdjustmentPanel::onCalibrateGearRatio()
             .arg(measured, 0, 'f', 3).arg(travelled, 0, 'f', 2)
             .arg(previous, 0, 'f', 4).arg(ratioNow, 0, 'f', 4));
     m_measuredTravelSpin->setValue(0.0);
-    m_status->setText(QStringLiteral("传动比已按实测修正：%1 → %2 mm/圈（%3 mm ÷ %4 圈）")
+    m_status->setText(QStringLiteral("传动比已按实测修正：%1 → %2 mm/圈（%3 mm ÷ %4 圈，仅本页换算）")
                           .arg(previous, 0, 'f', 3).arg(ratioNow, 0, 'f', 3)
                           .arg(measured, 0, 'f', 2).arg(travelled / 360.0, 0, 'f', 3));
-    saveSpacingSettings();
 }
 
 void ProbeAdjustmentPanel::onPositionReceived(int axis, int index, double degrees)
@@ -905,10 +924,10 @@ void ProbeAdjustmentPanel::onPositionReceived(int axis, int index, double degree
         m_status->setText(QStringLiteral("已将当前位置 %1° 记录为最小间距 %2 mm")
                               .arg(degrees, 0, 'f', 2).arg(m_minSpacingSpin->value(), 0, 'f', 2));
     }
-    if (!m_spacingZeroValid || motor->gearRatio <= 0.0) return;
+    if (!m_spacingZeroValid || m_spacingGearRatio <= 0.0) return;
     const double sign = m_spacingDirection;
     const double spacing = m_minSpacingSpin->value()
-        + sign * (degrees - m_spacingZeroDegrees) / 360.0 * motor->gearRatio;
+        + sign * (degrees - m_spacingZeroDegrees) / 360.0 * m_spacingGearRatio;
     m_currentSpacingLabel->setText(QStringLiteral("%1 mm（电机 %2°）")
                                        .arg(spacing, 0, 'f', 2).arg(degrees, 0, 'f', 2));
 }

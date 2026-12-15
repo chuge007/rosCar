@@ -22,7 +22,7 @@ env = dict(os.environ)
 env["PATH"] = r"D:\qt5.15.2\6.8.3\msvc2022_64\bin;" + env.get("PATH", "")
 
 try:
-    proc = subprocess.run([EXE, "--usparam", "192.168.1.20", method, args],
+    proc = subprocess.run([EXE, "--usparam", "192.168.66.10", method, args],
                           capture_output=True, env=env, cwd=BIN, timeout=40)
     print("EXIT", proc.returncode)
     text = (proc.stdout or b"").decode("utf-8", "replace")

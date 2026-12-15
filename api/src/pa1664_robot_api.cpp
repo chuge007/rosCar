@@ -2,6 +2,7 @@
 
 #include "drive_types.h"
 #include "robot_app_logger.h"
+#include "services/host_update_client.h"
 #include "services/remote_workbench_session.h"
 #include "services/workbench_data_codec.h"
 
@@ -29,6 +30,7 @@
 namespace pa1664 {
 namespace {
 
+using remote::HostUpdateClient;
 using remote::RemoteWorkbenchSession;
 using remote::WorkbenchConnectionState;
 
@@ -455,6 +457,7 @@ class RobotApi::Impl {
     crawling::AppLogger::initialize();
     loadProfileFromDisk();
     wireSession();
+    wireHostUpdate();
   }
 
   ~Impl() {
@@ -966,6 +969,49 @@ class RobotApi::Impl {
   void log(LogLevel level, const std::string& message) {
     if (logHandler) logHandler(level, message);
   }
+
+  void wireHostUpdate() {
+    QObject::connect(&hostUpdateClient, &HostUpdateClient::progress,
+                     &hostUpdateClient,
+                     [this](qint64 sent, qint64 total) {
+                       if (hostUpdateProgressHandler)
+                         hostUpdateProgressHandler(
+                             static_cast<std::uint64_t>(std::max<qint64>(sent, 0)),
+                             static_cast<std::uint64_t>(std::max<qint64>(total, 0)));
+                     });
+    QObject::connect(&hostUpdateClient, &HostUpdateClient::finished,
+                     &hostUpdateClient,
+                     [this](bool accepted, const QString& detail) {
+                       if (hostUpdateResultHandler)
+                         hostUpdateResultHandler(accepted, toUtf8(detail));
+                     });
+  }
+
+  Result updateHost(const std::string& installerPath) {
+    if (installerPath.empty())
+      return makeError(ErrorCode::InvalidArgument, "安装包路径为空");
+    const QString path = fromUtf8(installerPath);
+    const QFileInfo info(path);
+    if (!info.exists() || !info.isFile())
+      return makeError(ErrorCode::InvalidArgument,
+                       "找不到安装包文件：" + installerPath);
+    if (info.size() <= 0)
+      return makeError(ErrorCode::InvalidArgument, "安装包文件为空");
+    if (info.size() > remote::kAdminUpdateMaxBytes)
+      return makeError(ErrorCode::InvalidArgument,
+                       "安装包过大（最大支持 512 MB）");
+    QFile probe(path);
+    if (!probe.open(QIODevice::ReadOnly) || probe.peek(2) != QByteArray("MZ"))
+      return makeError(ErrorCode::InvalidArgument,
+                       "所选文件不是有效的 Windows 安装程序（缺少 MZ 头）");
+    probe.close();
+    const quint16 adminPort = static_cast<quint16>(
+        config.controlPort + remote::kAdminPortOffset);
+    hostUpdateClient.start(fromUtf8(config.host), adminPort, path);
+    return makeOk("安装包校验通过，正在连接小车运维端口上传（进度见回调）");
+  }
+
+  void cancelHostUpdate() { hostUpdateClient.cancel(); }
 
   void wireSession() {
     // takeControl() 的延时使能：父对象挂在 session 上，跟随其线程与生命周期。
@@ -1600,6 +1646,11 @@ class RobotApi::Impl {
   std::function<void(const CorrectionStatus&)> correctionHandler;
   std::function<void(const UltrasoundStatus&)> ultrasoundStatusHandler;
   std::function<void(LogLevel, const std::string&)> logHandler;
+
+  // 运维远程更新：独立对象走运维端口，不占用主会话。
+  HostUpdateClient hostUpdateClient;
+  std::function<void(std::uint64_t, std::uint64_t)> hostUpdateProgressHandler;
+  std::function<void(bool, const std::string&)> hostUpdateResultHandler;
 };
 
 // ---------------------------------------------------------------------------
@@ -1866,6 +1917,22 @@ Result RobotApi::configureUltrasoundDecoder(
 std::uint64_t RobotApi::request(const std::string& operation,
                                 const std::string& dataJson) {
   return impl_->genericRequest(operation, dataJson);
+}
+
+Result RobotApi::updateHost(const std::string& installerPath) {
+  return impl_->updateHost(installerPath);
+}
+
+void RobotApi::cancelHostUpdate() { impl_->cancelHostUpdate(); }
+
+void RobotApi::setHostUpdateProgressHandler(
+    std::function<void(std::uint64_t, std::uint64_t)> handler) {
+  impl_->hostUpdateProgressHandler = std::move(handler);
+}
+
+void RobotApi::setHostUpdateResultHandler(
+    std::function<void(bool, const std::string&)> handler) {
+  impl_->hostUpdateResultHandler = std::move(handler);
 }
 
 void RobotApi::setConnectionHandler(

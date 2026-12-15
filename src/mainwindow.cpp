@@ -8,6 +8,7 @@
 #include "frameplayer.h"
 #include "parameterpanel.h"
 #include "paramsliderfield.h"
+#include "touchslider.h"
 #include "parameterpresetstore.h"
 #include "probeadjustmentpanel.h"
 #include "remotecontrolserver.h"
@@ -15,6 +16,7 @@
 #include "scanwidgets.h"
 #include "scanwaveformcache.h"
 #include "services/host_restart_client.h"
+#include "services/host_update_client.h"
 #include "services/remote_ultrasound_source.h"
 #include "services/remote_workbench_session.h"
 #include "services/ultrasound_parameter_service.h"
@@ -37,8 +39,10 @@
 #include <QDir>
 #include <QDockWidget>
 #include <QFileDialog>
+#include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QProgressDialog>
 #include <QGroupBox>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -1055,14 +1059,14 @@ void MainWindow::buildUi()
     m_measurements = new QLabel(QStringLiteral("峰值: --"));
     aHeader->addWidget(m_measurements, 1);
     aHeader->addWidget(new QLabel(QStringLiteral("采集")));
-    m_captureToggle = new QSlider(Qt::Horizontal);
+    m_captureToggle = new pa1664::ui::TouchSlider(Qt::Horizontal);
     m_captureToggle->setRange(0, 1);
-    m_captureToggle->setFixedSize(52, 24);
+    m_captureToggle->setFixedSize(64, 34);
     m_captureToggle->setToolTip(QStringLiteral("采集开关：右拨开始采集，左拨停止采集"));
     m_captureToggle->setStyleSheet(QStringLiteral(
-        "QSlider::groove:horizontal { height:20px; border-radius:10px; background:#c0c4cc; }"
-        "QSlider::sub-page:horizontal { border-radius:10px; background:#13ad58; }"
-        "QSlider::handle:horizontal { width:16px; height:16px; margin:2px 2px; border-radius:8px; background:white; }"));
+        "QSlider::groove:horizontal { height:26px; border-radius:13px; background:#c0c4cc; }"
+        "QSlider::sub-page:horizontal { border-radius:13px; background:#13ad58; }"
+        "QSlider::handle:horizontal { width:24px; margin:1px 2px; border-radius:12px; background:white; }"));
     aHeader->addWidget(m_captureToggle);
     aLayout->addWidget(aHeaderWidget);
     m_aScan = new AScanWidget;
@@ -1243,6 +1247,14 @@ void MainWindow::buildUi()
         "向小车端主机发送重启指令：主机拉一个新进程接管，控制通道随后自动重连。"
         "小车端界面/数据无响应（主线程卡死）时同样可用。"));
     m_restartHost->setEnabled(m_remoteMode);
+    // 远程更新：选 EncryptedPA1664RobotHost_Setup_vX.Y.Z.exe 上传到小车端，
+    // 由主机静默覆盖安装并重启，不需要远程桌面登录小车。
+    m_updateHost = new QPushButton(QStringLiteral("远程更新"));
+    m_updateHost->setObjectName(QStringLiteral("updateHostButton"));
+    m_updateHost->setToolTip(QStringLiteral(
+        "选择小车端安装包（EncryptedPA1664RobotHost_Setup_v*.exe）上传到小车端主机：\n"
+        "上传并校验后在车端静默覆盖安装、保留现场 config 配置，安装完成后自动重启主机并重连。"));
+    m_updateHost->setEnabled(m_remoteMode);
     m_restartHostState = new QLabel(
         m_remoteMode ? QStringLiteral("等待指令")
                      : QStringLiteral("仅远程模式可用（本机模式没有小车端程序）"));
@@ -1267,6 +1279,7 @@ void MainWindow::buildUi()
     m_motorAlarmState->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_motorAlarmState->setStyleSheet(QStringLiteral("color:#52606d"));
     restartRow->addWidget(m_restartHost);
+    restartRow->addWidget(m_updateHost);
     restartRow->addWidget(m_clearMotorAlarm);
     restartRow->addStretch();
     restartLayout->addLayout(restartRow);
@@ -1274,6 +1287,8 @@ void MainWindow::buildUi()
     restartLayout->addWidget(m_motorAlarmState);
     connect(m_restartHost, &QPushButton::clicked, this,
             &MainWindow::restartRobotHost);
+    connect(m_updateHost, &QPushButton::clicked, this,
+            &MainWindow::updateRobotHost);
     connect(m_clearMotorAlarm, &QPushButton::clicked, this,
             &MainWindow::clearMotorAlarms);
     statusLayout->addWidget(restartGroup);
@@ -1686,6 +1701,168 @@ void MainWindow::restartRobotHost()
                                    });
             });
     client->request(host, adminPort);
+}
+
+void MainWindow::updateRobotHost()
+{
+    if (!m_remoteMode || !m_remoteSession) {
+        showMessage(QStringLiteral("本机模式没有小车端程序可远程更新"), true);
+        return;
+    }
+    const QString host = m_remoteSession->host();
+    if (host.isEmpty()) {
+        showMessage(QStringLiteral("未配置小车主机地址，无法远程更新"), true);
+        return;
+    }
+    const quint16 controlPort = m_remoteSession->controlPort();
+    const quint16 adminPort = static_cast<quint16>(
+        controlPort + pa1664::remote::kAdminPortOffset);
+
+    QSettings settings;
+    const QString lastDir = settings
+        .value(QStringLiteral("hostUpdate/lastDir"),
+               QStandardPaths::writableLocation(QStandardPaths::DownloadLocation))
+        .toString();
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("选择小车端安装包（EncryptedPA1664RobotHost_Setup_v*.exe）"),
+        lastDir, QStringLiteral("PA1664 小车端安装包 (*.exe)"));
+    if (path.isEmpty()) return;
+    const QFileInfo info(path);
+    if (!info.exists() || !info.isFile() || info.size() <= 0) {
+        showMessage(QStringLiteral("安装包文件无效或为空：%1").arg(path), true);
+        return;
+    }
+    if (info.size() > pa1664::remote::kAdminUpdateMaxBytes) {
+        showMessage(QStringLiteral("安装包过大（%1 MB，最大支持 %2 MB）")
+                        .arg(info.size() / (1024 * 1024))
+                        .arg(pa1664::remote::kAdminUpdateMaxBytes / (1024 * 1024)),
+                    true);
+        return;
+    }
+    {
+        QFile probe(path);
+        if (!probe.open(QIODevice::ReadOnly) || probe.read(2) != QByteArray("MZ")) {
+            showMessage(QStringLiteral("所选文件不是有效的 Windows 安装程序：%1").arg(path),
+                        true);
+            return;
+        }
+    }
+    settings.setValue(QStringLiteral("hostUpdate/lastDir"), info.absolutePath());
+    const double sizeMb = info.size() / (1024.0 * 1024.0);
+    const auto answer = QMessageBox::warning(
+        this, QStringLiteral("远程更新小车端程序"),
+        QStringLiteral("将把安装包上传到小车端并静默覆盖安装：\n"
+                       "文件：%1\n大小：%2 MB\n"
+                       "· 上传并校验后，小车端 PA1664RobotHost 会被结束并重新安装\n"
+                       "· 控制与视频通道短时中断，底盘退出使能，装完自动重启并重连\n"
+                       "· 车端 app\\config 会先备份、安装完成后恢复现场配置\n\n"
+                       "确认现在远程更新？")
+            .arg(info.fileName(), QString::number(sizeMb, 'f', 1)),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes) return;
+
+    if (m_restartHost) m_restartHost->setEnabled(false);
+    if (m_updateHost) m_updateHost->setEnabled(false);
+    if (m_restartHostState) {
+        m_restartHostState->setText(
+            QStringLiteral("正在准备上传 %1（%2 MB）…")
+                .arg(info.fileName(), QString::number(sizeMb, 'f', 1)));
+    }
+    auto *progress = new QProgressDialog(
+        QStringLiteral("正在校验安装包…"), QStringLiteral("取消上传"), 0, 1000, this);
+    progress->setWindowTitle(QStringLiteral("远程更新小车端程序"));
+    progress->setWindowModality(Qt::WindowModal);
+    progress->setAutoClose(false);
+    progress->setAutoReset(false);
+    progress->setMinimumDuration(0);
+    progress->setValue(0);
+    auto *client = new pa1664::remote::HostUpdateClient(this);
+    connect(client, &pa1664::remote::HostUpdateClient::progress, this,
+            [this, progress, fileName = info.fileName()](qint64 sent, qint64 total) {
+                if (!progress) return;
+                const int permille =
+                    total > 0 ? int(std::clamp<qint64>(sent * 1000 / total, 0, 1000))
+                              : 0;
+                progress->setValue(permille);
+                progress->setLabelText(
+                    QStringLiteral("正在上传 %1：%2 / %3 MB")
+                        .arg(fileName,
+                             QString::number(sent / (1024.0 * 1024.0), 'f', 1),
+                             QString::number(total / (1024.0 * 1024.0), 'f', 1)));
+                if (m_restartHostState) {
+                    m_restartHostState->setText(
+                        QStringLiteral("正在上传安装包 %1%").arg(permille / 10));
+                }
+            });
+    connect(progress, &QProgressDialog::canceled, client,
+            &pa1664::remote::HostUpdateClient::cancel);
+    connect(client, &pa1664::remote::HostUpdateClient::finished, this,
+            [this, client, progress, host, controlPort](bool accepted,
+                                                        const QString &detail) {
+                client->deleteLater();
+                if (progress) {
+                    progress->hide();
+                    progress->deleteLater();
+                }
+                if (!accepted) {
+                    if (m_restartHost) m_restartHost->setEnabled(true);
+                    if (m_updateHost) m_updateHost->setEnabled(true);
+                    if (m_restartHostState) m_restartHostState->setText(detail);
+                    showMessage(detail, true);
+                    return;
+                }
+                if (m_hostUpdateOnlineConnection) {
+                    QObject::disconnect(m_hostUpdateOnlineConnection);
+                }
+                m_hostUpdatePending = true;
+                m_hostUpdateOnlineConnection = connect(
+                    m_remoteSession,
+                    &pa1664::remote::RemoteWorkbenchSession::stateChanged, this,
+                    [this](pa1664::remote::WorkbenchConnectionState state,
+                           const QString &) {
+                        if (state !=
+                                pa1664::remote::WorkbenchConnectionState::Online ||
+                            !m_hostUpdatePending) {
+                            return;
+                        }
+                        m_hostUpdatePending = false;
+                        QObject::disconnect(m_hostUpdateOnlineConnection);
+                        if (m_restartHost) m_restartHost->setEnabled(true);
+                        if (m_updateHost) m_updateHost->setEnabled(true);
+                        if (m_restartHostState) {
+                            m_restartHostState->setText(
+                                QStringLiteral("小车端已更新并重新上线"));
+                        }
+                        showMessage(QStringLiteral("小车端远程更新完成，已重新连接"), false);
+                    });
+                showMessage(detail, false);
+                if (m_remoteSession) m_remoteSession->stop();
+                if (m_restartHostState) {
+                    m_restartHostState->setText(
+                        QStringLiteral("安装包已上传并通过校验，小车端正在覆盖安装并重启…"));
+                }
+                // 安装包解压+启动约需几十秒；控制客户端自身带 5 秒退避重连，
+                // 这里先等待一小段再启动会话，避免安装期间刷无限连接失败日志。
+                constexpr int kReconnectDelayMs = 15000;
+                QTimer::singleShot(kReconnectDelayMs, this,
+                                   [this, host, controlPort] {
+                                       if (m_remoteSession)
+                                           m_remoteSession->start(host, controlPort);
+                                   });
+                QTimer::singleShot(180000, this, [this] {
+                    if (!m_hostUpdatePending) return;
+                    m_hostUpdatePending = false;
+                    QObject::disconnect(m_hostUpdateOnlineConnection);
+                    if (m_restartHost) m_restartHost->setEnabled(true);
+                    if (m_updateHost) m_updateHost->setEnabled(true);
+                    if (m_restartHostState) {
+                        m_restartHostState->setText(
+                            QStringLiteral("等待小车端重新上线超时，请查看小车端 logs\\remote_update.log"));
+                    }
+                });
+            });
+    progress->show();
+    client->start(host, adminPort, path);
 }
 
 void MainWindow::clearMotorAlarms()
