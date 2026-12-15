@@ -94,6 +94,16 @@ ProbeAdjustmentPanel::ProbeAdjustmentPanel(
     infoRow->addWidget(m_spacingProtocolLabel);
     infoRow->addStretch();
     spacingLayout->addLayout(infoRow);
+    auto *directionRow = new QHBoxLayout;
+    directionRow->addWidget(new QLabel(QStringLiteral("转动方向：")));
+    m_spacingDirectionCombo = new QComboBox;
+    m_spacingDirectionCombo->addItem(QStringLiteral("正转 → 间距变大（+）"), 1);
+    m_spacingDirectionCombo->addItem(QStringLiteral("正转 → 间距变小（−）"), -1);
+    m_spacingDirectionCombo->setToolTip(QStringLiteral(
+        "只决定“电机角度增大 → 间距变大还是变小”，用于本页的间距换算（按控制电机分别保存）。"
+        "不影响前架电机配置里的方向，也不影响手动点动的正反转。"));
+    directionRow->addWidget(m_spacingDirectionCombo, 1);
+    spacingLayout->addLayout(directionRow);
     auto *minRow = new QHBoxLayout;
     minRow->addWidget(new QLabel(QStringLiteral("最小间距(mm)：")));
     m_minSpacingSpin = new QDoubleSpinBox;
@@ -121,6 +131,26 @@ ProbeAdjustmentPanel::ProbeAdjustmentPanel(
     m_currentSpacingLabel = new QLabel(QStringLiteral("--"));
     currentRow->addWidget(m_currentSpacingLabel, 1);
     spacingLayout->addLayout(currentRow);
+    auto *calibrateRow = new QHBoxLayout;
+    calibrateRow->addWidget(new QLabel(QStringLiteral("实测行程(mm)：")));
+    m_measuredTravelSpin = new QDoubleSpinBox;
+    m_measuredTravelSpin->setRange(0, 1000);
+    m_measuredTravelSpin->setDecimals(2);
+    m_measuredTravelSpin->setValue(0.0);
+    m_measuredTravelSpin->setToolTip(QStringLiteral(
+        "探头离开零点后实际走了多少毫米（卡尺量）。填进来点右侧按钮，用电机真实转角反算传动比。"));
+    calibrateRow->addWidget(pa1664::ui::paramSliderField(m_measuredTravelSpin), 1);
+    m_calibrateRatioButton = new QPushButton(QStringLiteral("按实测修正传动比"));
+    m_calibrateRatioButton->setToolTip(QStringLiteral(
+        "用“真实行程 mm ÷ 电机实际转过圈数”反算传动比并写回配置，之后“移动到间距”才会真的走到设定值。"));
+    calibrateRow->addWidget(m_calibrateRatioButton);
+    calibrateRow->addStretch();
+    spacingLayout->addLayout(calibrateRow);
+    auto *calibrateHint = new QLabel(QStringLiteral(
+        "传动比＝电机转一圈（360°）探头实际走的距离。铭牌给的是丝杠螺距，电机带减速器时要除以减速比；"
+        "不确定就实测一次：先“移动到间距”让探头走一段，量出从零点起的实际行程填到上面，点“按实测修正传动比”。"));
+    calibrateHint->setWordWrap(true);
+    spacingLayout->addWidget(calibrateHint);
     layout->addWidget(spacing);
 
     m_status = new QLabel(QStringLiteral("探头调节待命"));
@@ -194,6 +224,17 @@ ProbeAdjustmentPanel::ProbeAdjustmentPanel(
                 [this](const QString &operation, quint64, bool ok,
                        const QJsonObject &data, const QString &errorCode,
                        const QString &errorText) {
+                    if (!ok && operation.startsWith(QStringLiteral("robot.clamp."))) {
+                        // 主机会拒掉未连接时的 requestPosition / moveToPosition，
+                        // 以前这类错误被丢掉，界面只剩“没反应”。
+                        m_status->setText(QStringLiteral("远程 %1 失败 [%2]：%3")
+                                              .arg(operation, errorCode, errorText));
+                        AppLogger::warning(
+                            QStringLiteral("PROBE.SPACING"),
+                            QStringLiteral("event=remote_operation_failed operation=%1 code=%2 text=%3")
+                                .arg(operation, errorCode, errorText));
+                        return;
+                    }
                     if (operation != QStringLiteral("robot.peripherals.serialPorts"))
                         return;
                     if (!ok) {
@@ -265,6 +306,8 @@ ProbeAdjustmentPanel::ProbeAdjustmentPanel(
                                     .toString(m_remoteClampConnected
                                                   ? QStringLiteral("远程前架电机已连接")
                                                   : QStringLiteral("远程前架电机未连接")));
+                            if (m_remoteClampConnected && m_spacingZeroValid)
+                                requestSpacingPosition();
                         }
                     };
                     if (name == QStringLiteral("host.ready")) {
@@ -301,6 +344,9 @@ ProbeAdjustmentPanel::ProbeAdjustmentPanel(
                                 m_remoteClampConnected
                                     ? QStringLiteral("远程前架电机已连接")
                                     : QStringLiteral("远程前架电机未连接")));
+                        // 连上后补读一次位置，「当前间距」不用操作者再点一次。
+                        if (m_remoteClampConnected && m_spacingZeroValid)
+                            requestSpacingPosition();
                         return;
                     }
                     if (name == QStringLiteral("robot.clamp.status")) {
@@ -346,8 +392,13 @@ ProbeAdjustmentPanel::ProbeAdjustmentPanel(
     }
     connect(m_spacingMotorCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &ProbeAdjustmentPanel::onSpacingMotorChanged);
+    connect(m_spacingDirectionCombo,
+            QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &ProbeAdjustmentPanel::onSpacingDirectionChanged);
     connect(m_resetZeroButton, &QPushButton::clicked, this, &ProbeAdjustmentPanel::onResetZero);
     connect(m_moveToSpacingButton, &QPushButton::clicked, this, &ProbeAdjustmentPanel::onMoveToSpacing);
+    connect(m_calibrateRatioButton, &QPushButton::clicked, this,
+            &ProbeAdjustmentPanel::onCalibrateGearRatio);
     connect(m_minSpacingSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
             this, [this] { saveSpacingSettings(); });
     connect(m_targetSpacingSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
@@ -510,32 +561,33 @@ void ProbeAdjustmentPanel::onSpacingMotorChanged(int index)
     const QString prefix = QStringLiteral("probeSpacing/motor_%1/").arg(key);
     m_spacingZeroDegrees = store.value(prefix + QStringLiteral("zeroDegrees"), 0.0).toDouble();
     m_spacingZeroValid = key >= 0 && store.value(prefix + QStringLiteral("zeroValid"), false).toBool();
+    // 只属于间距换算的方向，与电机 sign、点动方向互不影响。
+    m_spacingDirection =
+        key >= 0 && store.value(prefix + QStringLiteral("spacingSign"), 1).toInt() < 0 ? -1.0 : 1.0;
 
     const auto *motor = spacingMotor();
     const bool supported = motor && crawling::ClampMotorController::supportsPosition(*motor);
     m_spacingGearLabel->setText(motor
         ? QStringLiteral("传动比: %1 mm/圈").arg(motor->gearRatio, 0, 'f', 3)
         : QStringLiteral("传动比: --"));
+    m_spacingGearLabel->setToolTip(QStringLiteral(
+        "每 360° 电机多圈角度对应的探头行程；带减速器时＝丝杠螺距 ÷ 减速比"));
     m_spacingProtocolLabel->setText(motor
         ? QStringLiteral("协议: %1%2").arg(crawling::clampModeName(motor->communicationMode),
               supported ? QString() : QStringLiteral("（不支持位置控制）"))
         : QStringLiteral("协议: --"));
+    {
+        const QSignalBlocker blocker(m_spacingDirectionCombo);
+        m_spacingDirectionCombo->setCurrentIndex(m_spacingDirection < 0 ? 1 : 0);
+    }
+    m_spacingDirectionCombo->setEnabled(motor != nullptr);
     m_resetZeroButton->setEnabled(supported);
     m_moveToSpacingButton->setEnabled(supported);
+    m_calibrateRatioButton->setEnabled(supported);
     m_currentSpacingLabel->setText(m_spacingZeroValid ? QStringLiteral("--（等待位置反馈）")
                                                       : QStringLiteral("未设置零点，请先重置"));
     if (!m_refreshingSpacingMotors) saveSpacingSettings();
-    if (supported && m_spacingZeroValid) {
-        if (m_remoteSession) {
-            m_remoteSession->request(
-                QStringLiteral("robot.clamp.requestPosition"),
-                QJsonObject{{QStringLiteral("axis"), m_spacingMotorAxis},
-                            {QStringLiteral("index"), m_spacingMotorIndex}});
-        } else if (m_controller) {
-            m_controller->requestPosition(m_spacingMotorAxis,
-                                          m_spacingMotorIndex);
-        }
-    }
+    if (supported && m_spacingZeroValid) requestSpacingPosition();
 }
 
 void ProbeAdjustmentPanel::saveSpacingSettings()
@@ -548,11 +600,98 @@ void ProbeAdjustmentPanel::saveSpacingSettings()
         const QString prefix = QStringLiteral("motor_%1/").arg(key);
         store.setValue(prefix + QStringLiteral("zeroDegrees"), m_spacingZeroDegrees);
         store.setValue(prefix + QStringLiteral("zeroValid"), m_spacingZeroValid);
+        store.setValue(prefix + QStringLiteral("spacingSign"),
+                       m_spacingDirection < 0 ? -1 : 1);
     }
     store.setValue(QStringLiteral("minSpacingMm"), m_minSpacingSpin->value());
     store.setValue(QStringLiteral("targetMm"), m_targetSpacingSpin->value());
     store.endGroup();
     store.sync();
+}
+
+bool ProbeAdjustmentPanel::ensureSpacingConnection()
+{
+    if (!m_remoteSession) return m_controller != nullptr;
+    if (m_remoteClampConnected) return true;
+    // 远端前架电机没连上时，主机对 requestPosition / moveToPosition 是直接返回的，
+    // 界面只会看到“没反应”。这里直接把连接请求发过去，并明确告诉操作者。
+    if (!m_remoteSession->isReady()) {
+        m_status->setText(QStringLiteral("与小车主机的链路未就绪，请稍后重试"));
+        return false;
+    }
+    m_remoteSession->request(
+        QStringLiteral("robot.clamp.connect"),
+        QJsonObject{{QStringLiteral("settings"),
+                     pa1664::remote::driveSettingsToJson(m_settings)}});
+    m_status->setText(QStringLiteral(
+        "前架电机还没有连接，已发出连接请求：连接成功后再点一次（状态栏会显示“远程前架电机已连接”）"));
+    return false;
+}
+
+void ProbeAdjustmentPanel::requestSpacingPosition()
+{
+    if (m_spacingMotorAxis < 0 || m_spacingMotorIndex < 0) return;
+    if (m_remoteSession) {
+        m_remoteSession->request(
+            QStringLiteral("robot.clamp.requestPosition"),
+            QJsonObject{{QStringLiteral("axis"), m_spacingMotorAxis},
+                        {QStringLiteral("index"), m_spacingMotorIndex}});
+    } else if (m_controller) {
+        m_controller->requestPosition(m_spacingMotorAxis, m_spacingMotorIndex);
+    }
+}
+
+bool ProbeAdjustmentPanel::persistSpacingMotorSettings()
+{
+    if (m_remoteSession) {
+        m_remoteSession->request(
+            QStringLiteral("robot.clamp.settings.update"),
+            QJsonObject{{QStringLiteral("settings"),
+                         pa1664::remote::driveSettingsToJson(m_settings)}});
+    } else {
+        QSettings store(crawling::DriveSettings::persistentFilePath(),
+                        QSettings::IniFormat);
+        auto latest = crawling::DriveSettings::load(store);
+        latest.clampMotors = m_settings.clampMotors;
+        latest.save(store);
+        store.sync();
+        if (store.status() != QSettings::NoError) return false;
+        m_settings = latest;
+    }
+    m_motorSettings->setSettings(m_settings.clampMotors);
+    m_motorControls->setRemoteSettings(m_settings.clampMotors,
+                                       m_settings.clampMotorSyncEnabled);
+    return true;
+}
+
+void ProbeAdjustmentPanel::onSpacingDirectionChanged(int index)
+{
+    if (m_refreshingSpacingMotors || m_spacingMotorAxis < 0 ||
+        m_spacingMotorIndex < 0 || index < 0)
+        return;
+    const double direction = m_spacingDirectionCombo->itemData(index).toInt() < 0 ? -1.0 : 1.0;
+    if (direction == m_spacingDirection) return;
+    m_spacingDirection = direction;
+    // 只改“间距换算的方向”，不动电机配置里的 sign（那是手动点动的方向）。
+    saveSpacingSettings();
+    if (m_spacingZeroValid) {
+        double current = 0.0;
+        const auto *motor = spacingMotor();
+        if (motor && knownSpacingPosition(&current)) {
+            const double spacing = m_minSpacingSpin->value() +
+                m_spacingDirection * (current - m_spacingZeroDegrees) / 360.0 * motor->gearRatio;
+            m_currentSpacingLabel->setText(QStringLiteral("%1 mm（电机 %2°）")
+                                               .arg(spacing, 0, 'f', 2)
+                                               .arg(current, 0, 'f', 2));
+        }
+    }
+    AppLogger::write(
+        QStringLiteral("PROBE.SPACING"),
+        QStringLiteral("event=spacing_direction_change axis=%1 index=%2 direction=%3")
+            .arg(m_spacingMotorAxis).arg(m_spacingMotorIndex + 1)
+            .arg(m_spacingDirection < 0 ? QStringLiteral("-") : QStringLiteral("+")));
+    m_status->setText(QStringLiteral("间距换算方向已改为「%1」（只作用于本页间距，点动方向不变）")
+                          .arg(m_spacingDirectionCombo->currentText()));
 }
 
 void ProbeAdjustmentPanel::onResetZero()
@@ -566,20 +705,33 @@ void ProbeAdjustmentPanel::onResetZero()
         m_status->setText(QStringLiteral("该电机协议不支持读取位置"));
         return;
     }
+    if (!ensureSpacingConnection()) return;
+    if (m_resetZeroPending) return;
     m_resetZeroPending = true;
+    m_resetZeroAttempts = 0;
     m_status->setText(QStringLiteral("正在读取电机当前位置作为最小间距零点…"));
-    if (m_remoteSession) {
-        m_remoteSession->request(
-            QStringLiteral("robot.clamp.requestPosition"),
-            QJsonObject{{QStringLiteral("axis"), m_spacingMotorAxis},
-                        {QStringLiteral("index"), m_spacingMotorIndex}});
-    } else if (m_controller) {
-        m_controller->requestPosition(m_spacingMotorAxis, m_spacingMotorIndex);
-    }
-    QTimer::singleShot(1500, this, [this] {
+    requestSpacingPosition();
+    // CAN 读位置要等主机轮询回来，1.5 s 太短：先重试一次，再判定失败。
+    QTimer::singleShot(2500, this, [this] {
+        if (!m_resetZeroPending) return;
+        if (m_resetZeroAttempts++ < 1) {
+            requestSpacingPosition();
+            m_status->setText(QStringLiteral("还没收到位置反馈，正在重试读取…"));
+            return;
+        }
+    });
+    QTimer::singleShot(7000, this, [this] {
         if (!m_resetZeroPending) return;
         m_resetZeroPending = false;
-        m_status->setText(QStringLiteral("重置失败：未收到电机位置反馈，请检查连接"));
+        m_status->setText(
+            (m_remoteSession && !m_remoteClampConnected)
+                ? QStringLiteral("重置失败：前架电机未连接，请先点“连接前架电机”（小车端串口/CAN 是否在线？）")
+                : QStringLiteral("重置失败：未收到电机位置反馈，请检查前架电机连接与 CAN 适配器"));
+        AppLogger::warning(
+            QStringLiteral("PROBE.SPACING"),
+            QStringLiteral("event=reset_zero_failed axis=%1 index=%2 remote=%3 connected=%4")
+                .arg(m_spacingMotorAxis).arg(m_spacingMotorIndex + 1)
+                .arg(m_remoteSession ? 1 : 0).arg(m_remoteClampConnected ? 1 : 0));
     });
 }
 
@@ -609,7 +761,8 @@ void ProbeAdjustmentPanel::onMoveToSpacing()
                               .arg(target, 0, 'f', 2).arg(minimum, 0, 'f', 2));
         return;
     }
-    const double sign = motor->sign < 0 ? -1.0 : 1.0;
+    if (!ensureSpacingConnection()) return;
+    const double sign = m_spacingDirection;
     const double degrees = m_spacingZeroDegrees + sign * (target - minimum) / motor->gearRatio * 360.0;
     saveSpacingSettings();
     const int positionKey = m_spacingMotorAxis * 1000 + m_spacingMotorIndex;
@@ -624,10 +777,11 @@ void ProbeAdjustmentPanel::onMoveToSpacing()
         : 0.0;
     AppLogger::write(QStringLiteral("PROBE.SPACING"),
         QStringLiteral("event=move_request axis=%1 index=%2 min_mm=%3 target_mm=%4 gear_mm_per_rev=%5 "
-                       "sign=%6 zero_deg=%7 target_deg=%8 current_deg=%9")
+                       "direction=%6 zero_deg=%7 target_deg=%8 current_deg=%9")
             .arg(m_spacingMotorAxis).arg(m_spacingMotorIndex + 1)
             .arg(minimum, 0, 'f', 3).arg(target, 0, 'f', 3).arg(motor->gearRatio, 0, 'f', 3)
-            .arg(motor->sign).arg(m_spacingZeroDegrees, 0, 'f', 2).arg(degrees, 0, 'f', 2)
+            .arg(sign < 0 ? QStringLiteral("-") : QStringLiteral("+"))
+            .arg(m_spacingZeroDegrees, 0, 'f', 2).arg(degrees, 0, 'f', 2)
             .arg(known ? QString::number(current, 'f', 2) : QStringLiteral("unknown")));
     if (known && qAbs(degrees - current) < 1.0) {
         m_status->setText(QStringLiteral("已在目标间距 %1 mm（电机 %2°），无需移动")
@@ -650,6 +804,92 @@ void ProbeAdjustmentPanel::onMoveToSpacing()
     }
 }
 
+bool ProbeAdjustmentPanel::knownSpacingPosition(double *degrees) const
+{
+    if (!degrees || m_spacingMotorAxis < 0 || m_spacingMotorIndex < 0) return false;
+    const int key = m_spacingMotorAxis * 1000 + m_spacingMotorIndex;
+    if (m_remoteSession) {
+        if (!m_remotePositions.contains(key)) return false;
+        *degrees = m_remotePositions.value(key);
+        return true;
+    }
+    if (!m_controller ||
+        !m_controller->hasPosition(m_spacingMotorAxis, m_spacingMotorIndex))
+        return false;
+    *degrees = m_controller->lastPosition(m_spacingMotorAxis, m_spacingMotorIndex);
+    return true;
+}
+
+void ProbeAdjustmentPanel::onCalibrateGearRatio()
+{
+    const auto *motor = spacingMotor();
+    if (!motor || (!m_controller && !m_remoteSession)) {
+        m_status->setText(QStringLiteral("请先选择控制间距的电机"));
+        return;
+    }
+    if (!m_spacingZeroValid) {
+        m_status->setText(QStringLiteral("请先“重置零点”：标定按“离零点转过的角度”折算行程"));
+        return;
+    }
+    if (!ensureSpacingConnection()) return;
+    const double measured = m_measuredTravelSpin->value();
+    if (measured <= 0.0) {
+        m_status->setText(QStringLiteral(
+            "先把实测行程填上：量出探头从零点位置到当前位置实际走了多少毫米"));
+        return;
+    }
+    double current = 0.0;
+    if (!knownSpacingPosition(&current)) {
+        m_status->setText(QStringLiteral(
+            "还没有电机位置反馈，已发起位置读取，读到后请再点一次“按实测修正传动比”"));
+        requestSpacingPosition();
+        return;
+    }
+    const double travelled = qAbs(current - m_spacingZeroDegrees);
+    if (travelled < 30.0) {
+        m_status->setText(
+            QStringLiteral("电机只转过 %1°，样本太小：先“移动到间距”多走一段（至少 30° 以上）再标定")
+                .arg(travelled, 0, 'f', 1));
+        return;
+    }
+    const double ratio = measured / (travelled / 360.0);
+    if (!qIsFinite(ratio) || ratio < 0.001 || ratio > 10000.0) {
+        m_status->setText(QStringLiteral("由 %1 mm ÷ %2 圈 算出的传动比 %3 不合理，请核对实测行程")
+                              .arg(measured, 0, 'f', 3)
+                              .arg(travelled / 360.0, 0, 'f', 3)
+                              .arg(ratio, 0, 'f', 4));
+        return;
+    }
+    const double previous = motor->gearRatio;
+    m_settings.clampMotors[m_spacingMotorAxis][m_spacingMotorIndex].gearRatio = ratio;
+    if (!persistSpacingMotorSettings()) {
+        m_settings.clampMotors[m_spacingMotorAxis][m_spacingMotorIndex].gearRatio = previous;
+        m_status->setText(QStringLiteral("传动比保存失败，配置未改动"));
+        return;
+    }
+    const auto *updated = spacingMotor();
+    const double ratioNow = updated ? updated->gearRatio : ratio;
+    m_spacingGearLabel->setText(QStringLiteral("传动比: %1 mm/圈").arg(ratioNow, 0, 'f', 3));
+    if (updated) {
+        const double spacing = m_minSpacingSpin->value() +
+            m_spacingDirection * (current - m_spacingZeroDegrees) / 360.0 * updated->gearRatio;
+        m_currentSpacingLabel->setText(QStringLiteral("%1 mm（电机 %2°）")
+                                           .arg(spacing, 0, 'f', 2).arg(current, 0, 'f', 2));
+    }
+    AppLogger::write(
+        QStringLiteral("PROBE.SPACING"),
+        QStringLiteral("event=calibrate_gear_ratio axis=%1 index=%2 measured_mm=%3 "
+                       "travelled_deg=%4 ratio_old=%5 ratio_new=%6")
+            .arg(m_spacingMotorAxis).arg(m_spacingMotorIndex + 1)
+            .arg(measured, 0, 'f', 3).arg(travelled, 0, 'f', 2)
+            .arg(previous, 0, 'f', 4).arg(ratioNow, 0, 'f', 4));
+    m_measuredTravelSpin->setValue(0.0);
+    m_status->setText(QStringLiteral("传动比已按实测修正：%1 → %2 mm/圈（%3 mm ÷ %4 圈）")
+                          .arg(previous, 0, 'f', 3).arg(ratioNow, 0, 'f', 3)
+                          .arg(measured, 0, 'f', 2).arg(travelled / 360.0, 0, 'f', 3));
+    saveSpacingSettings();
+}
+
 void ProbeAdjustmentPanel::onPositionReceived(int axis, int index, double degrees)
 {
     if (axis < 0 || axis >= 3 || index < 0) return;
@@ -666,7 +906,7 @@ void ProbeAdjustmentPanel::onPositionReceived(int axis, int index, double degree
                               .arg(degrees, 0, 'f', 2).arg(m_minSpacingSpin->value(), 0, 'f', 2));
     }
     if (!m_spacingZeroValid || motor->gearRatio <= 0.0) return;
-    const double sign = motor->sign < 0 ? -1.0 : 1.0;
+    const double sign = m_spacingDirection;
     const double spacing = m_minSpacingSpin->value()
         + sign * (degrees - m_spacingZeroDegrees) / 360.0 * motor->gearRatio;
     m_currentSpacingLabel->setText(QStringLiteral("%1 mm（电机 %2°）")

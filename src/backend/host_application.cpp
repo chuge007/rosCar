@@ -253,6 +253,13 @@ void HostApplication::wireServices() {
   connect(robot_, &RobotHostService::driveTelemetryReady, peripheral_,
           &RobotPeripheralHostService::processDriveTelemetry,
           Qt::QueuedConnection);
+  // 底盘服务落盘后的整车配置要立刻同步给外设服务：后者另存一份设置副本，
+  // 不同步就会在快照（host.ready / host.peripheralsClaimed /
+  // robot.clamp.settingsChanged）里把启动时读到的旧几何参数发回操作端，
+  // 表现为“保存并应用参数”之后点“连接全部接口”参数被改回旧值。
+  connect(robot_, &RobotHostService::settingsApplied, peripheral_,
+          &RobotPeripheralHostService::adoptDriveSettings,
+          Qt::DirectConnection);
 
   connect(realtime_, &RealtimeServer::motionSetpointReceived, this,
           &HostApplication::onMotionSetpoint);

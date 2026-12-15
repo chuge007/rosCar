@@ -200,6 +200,12 @@ private:
     void emitVehicleStatus();
     crawling::DriveSettings settingsFromUi() const;
     void settingsToUi(const crawling::DriveSettings &settings);
+    // 远程配置把界面上的底盘几何/轮速改掉时留一条带来源的记录：参数"自己
+    // 变回去"时只能靠它判断是哪条消息（robot.clamp.settingsChanged、
+    // host.ready 还是 robot.snapshot）带回了旧值。
+    void logGeometryOverride(const QString &source,
+                             const crawling::DriveSettings &before,
+                             const crawling::DriveSettings &after);
     void setMotion(bool &flag, bool active);
     void clearJogLatch();
     void releaseAllJog(const QString &reason);
@@ -222,6 +228,10 @@ private:
     void loadRemoteInputSettings();
     void saveRemoteInputSettings();
     QWidget *buildRemoteInputGroup(QWidget *parentFragment);
+    // 通道映射表：每个语义功能一行，下拉选择物理控件（及正/反向）。
+    QWidget *buildRemoteMappingEditor(QWidget *parent);
+    void refreshRemoteMappingEditor();
+    void applyRemoteMappingEdits();
     void setStateStyle(crawling::DriveState state);
     void updateInformationDialog();
     void displayUsbCameraImage(int slot, const QImage &image);
@@ -439,6 +449,9 @@ private:
     QString m_remotePlatformId;
     QString m_remotePortName;
     QStringList m_remotePlatformIds;
+    // 语义键（drive.linear 等）-> 控件/方向下拉，供映射编辑区读写。
+    QHash<QString, QComboBox *> m_remoteMappingCombos;
+    QHash<QString, QComboBox *> m_remoteSignCombos;
     QPointer<QDialog> m_profileTemplateDialog;
     QStringList m_logLines;
     QStringList m_pendingLogLines;

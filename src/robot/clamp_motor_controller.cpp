@@ -545,6 +545,11 @@ bool ClampMotorController::ensureOpen(const ClampMotorSettings& motor) {
     }
     QString error;
     if (adapter->open(motor.serialPort, motor.canBitrate, &error)) return true;
+    AppLogger::error(QStringLiteral("CLAMP.CONNECTION"),
+        QStringLiteral("event=pcan_open_error port=\"%1\" can_bitrate=%2 detail=%3")
+            .arg(motor.serialPort)
+            .arg(motor.canBitrate)
+            .arg(error.isEmpty() ? QStringLiteral("(no detail)") : error));
     emit statusChanged(error);
     return false;
   }
@@ -570,6 +575,11 @@ bool ClampMotorController::ensureOpen(const ClampMotorSettings& motor) {
     }
     QString error;
     if (adapter->open(motor.serialPort, motor.canBitrate, &error)) return true;
+    AppLogger::error(QStringLiteral("CLAMP.CONNECTION"),
+        QStringLiteral("event=candle_open_error port=\"%1\" can_bitrate=%2 detail=%3")
+            .arg(motor.serialPort)
+            .arg(motor.canBitrate)
+            .arg(error.isEmpty() ? QStringLiteral("(no detail)") : error));
     emit statusChanged(error);
     return false;
   }
@@ -1304,22 +1314,74 @@ void ClampMotorController::requestPosition(int axis, int index) {
   if (axis < 0 || axis >= 3 || index < 0 || index >= settings_.clampMotors[axis].size())
     return;
   const auto& motor = settings_.clampMotors[axis][index];
-  if (!connectionEnabled_ || !ensureOpen(motor)) return;
+  if (!connectionEnabled_) {
+    // 未连接时以前是静默 return：上位机只看到“没有位置反馈”。
+    AppLogger::warning(QStringLiteral("CLAMP.POSITION"),
+        QStringLiteral("event=read_position_rejected %1 reason=not_connected")
+            .arg(motorContext(motor, axis, index)));
+    emit statusChanged(QStringLiteral("请先连接前架电机（读位置需要先连接）"));
+    return;
+  }
+  if (!ensureOpen(motor)) {
+    AppLogger::error(QStringLiteral("CLAMP.POSITION"),
+        QStringLiteral("event=read_position_rejected %1 reason=port_open_failed")
+            .arg(motorContext(motor, axis, index)));
+    emit statusChanged(QStringLiteral("前架电机端口未打开，读取位置失败"));
+    return;
+  }
   const QString context = motorContext(motor, axis, index);
+  if (!sendPositionQuery(motor, axis, index, context)) {
+    AppLogger::error(QStringLiteral("CLAMP.POSITION"),
+        QStringLiteral("event=read_position_failed %1").arg(context));
+    return;
+  }
+  // 位置应答经常丢首帧：同一查询补发 4 次，收到应答立即停止；
+  // 全部无应答时明确写一条日志，避免上位机只看到“没有反馈”。
+  const int key = slot(axis, index);
+  const int ticket = ++nextPositionQueryTicket_;
+  positionQueryTickets_.insert(key, ticket);
+  const quint64 session = zdtSession_;
+  for (int attempt = 1; attempt <= 4; ++attempt) {
+    QTimer::singleShot(attempt * 150, this,
+        [this, motor, key, ticket, session, context, attempt] {
+          if (session != zdtSession_ || positionQueryTickets_.value(key) != ticket) return;
+          sendPositionQuery(motor, key / 1000, key % 1000, context,
+                            QStringLiteral("_retry%1").arg(attempt));
+        });
+  }
+  QTimer::singleShot(900, this, [this, key, ticket, context] {
+    if (positionQueryTickets_.value(key) != ticket) return;
+    positionQueryTickets_.remove(key);
+    AppLogger::warning(QStringLiteral("CLAMP.POSITION"),
+        QStringLiteral("event=read_position_no_feedback %1 retries=4").arg(context));
+    emit statusChanged(QStringLiteral("读取位置无反馈：检查前架电机 CAN 接线、ID 与波特率"));
+  });
+}
+
+bool ClampMotorController::sendPositionQuery(const ClampMotorSettings& motor,
+                                             int axis, int index,
+                                             const QString& context,
+                                             const QString& suffix) {
+  Q_UNUSED(axis);
+  Q_UNUSED(index);
   if (motor.communicationMode == ClampCommunicationMode::MwdCan) {
     QByteArray data(8, char(0));
     data[0] = char(MwdCanProtocol::kReadMultiTurnAngle);
-    if (!sendCanFrame(motor, MwdCanProtocol::kCommandIdBase +
-                          static_cast<std::uint32_t>(motor.motorId),
-                      data, false, context + QStringLiteral(" command=read_position")))
-      AppLogger::error(QStringLiteral("CLAMP.POSITION"),
-          QStringLiteral("event=read_position_failed %1").arg(context));
-  } else if (motor.communicationMode == ClampCommunicationMode::ZdtCan) {
-    const auto frames = ZdtCanProtocol::packetize(motor.motorId, QByteArray::fromHex("366B"));
-    for (const auto& frame : frames)
-      sendCanFrame(motor, frame.id, frame.data, true,
-                   context + QStringLiteral(" protocol=ZDT command=read_position"));
+    return sendCanFrame(motor, MwdCanProtocol::kCommandIdBase +
+                            static_cast<std::uint32_t>(motor.motorId),
+                        data, false,
+                        context + QStringLiteral(" command=read_position%1").arg(suffix));
   }
+  if (motor.communicationMode == ClampCommunicationMode::ZdtCan) {
+    const auto frames = ZdtCanProtocol::packetize(motor.motorId, QByteArray::fromHex("366B"));
+    bool sent = !frames.isEmpty();
+    for (const auto& frame : frames)
+      sent = sendCanFrame(motor, frame.id, frame.data, true,
+                          context + QStringLiteral(" protocol=ZDT command=read_position%1")
+                                       .arg(suffix)) && sent;
+    return sent;
+  }
+  return false;
 }
 
 int ClampMotorController::limitBlockedDirection(const ClampMotorSettings& motor,
@@ -1353,6 +1415,7 @@ void ClampMotorController::handlePosition(int axis, int index, double degrees) {
     QMutexLocker positionLock(&positionMutex_);
     positions_.insert(key, degrees);
   }
+  positionQueryTickets_.remove(key);
   emit positionReceived(axis, index, degrees);
   const auto& motor = settings_.clampMotors[axis][index];
   if (pendingSpeedPercent_.contains(key)) {
@@ -1416,6 +1479,9 @@ void ClampMotorController::moveToPosition(int axis, int index, double targetDegr
   const auto& motor = settings_.clampMotors[axis][index];
   const QString context = motorContext(motor, axis, index);
   if (!connectionEnabled_) {
+    AppLogger::warning(QStringLiteral("CLAMP.POSITION"),
+        QStringLiteral("event=move_to_position_rejected %1 reason=not_connected")
+            .arg(context));
     emit statusChanged(QStringLiteral("请先连接前架电机"));
     return;
   }

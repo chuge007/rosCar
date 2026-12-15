@@ -25,6 +25,10 @@ class RobotHostService final : public QObject {
   quint64 ownerSessionId() const { return ownerSessionId_; }
   bool isDriveConnected() const { return driveConnected_; }
   crawling::DriveState driveState() const { return lastTelemetry_.state; }
+  // 底盘几何、轮速、串口、相机等字段以本服务为权威副本（robot.connect /
+  // robot.settings.update 落在这里）。外设服务只独占夹爪字段，它落盘或发
+  // 快照前用本值补齐，否则会把自己启动时读到的旧几何推回操作端。
+  crawling::DriveSettings settings() const { return settings_; }
   QJsonObject snapshot() const;
 
  public slots:
@@ -57,6 +61,10 @@ class RobotHostService final : public QObject {
   void logMessage(quint64 sessionId, const QString& message);
   void eventReady(quint64 sessionId, const QString& eventName,
                   const QJsonObject& data);
+  // 底盘几何/轮速/串口/相机等字段由本服务落盘。外设服务另存一份整车配置
+  // 副本（夹爪字段以它为准），它不收到这次更新就会用启动时读到的旧几何
+  // 覆盖操作端刚保存的参数，所以机器人配置变化必须广播出去。
+  void settingsApplied(const crawling::DriveSettings& settings);
 
  private:
   void respond(quint64 sessionId, quint64 requestId, bool ok,

@@ -584,7 +584,8 @@ RemotePlatformProfile RemotePlatformRegistry::builtinHc10Pro() {
   profile.mapping.lift.sign = 1;
   profile.mapping.liftMotors.append(RemoteMotorTarget{2, 0, 1});
   profile.mapping.liftMotors.append(RemoteMotorTarget{2, 1, 1});
-  profile.mapping.interlockSwitch = QStringLiteral("SA");
+  // 不要求模式开关（SA 不再作为门禁）：勾选“接管”即可驱动。
+  profile.mapping.interlockSwitch.clear();
   profile.mapping.interlockArmedBand = QStringLiteral("up");
   // 底盘移动速度改由 T6 连续控制，SB 三档开关不再抢占速度滑块。
   profile.mapping.speedSwitch.clear();
@@ -610,6 +611,29 @@ QString RemotePlatformRegistry::profileDir() const {
   const QString path = base.filePath(QStringLiteral("config/remote_platforms"));
   QDir().mkpath(path);
   return path;
+}
+
+bool RemotePlatformRegistry::saveProfile(const RemotePlatformProfile &profile,
+                                         QString *error) const {
+  if (profile.id.trimmed().isEmpty()) {
+    if (error) *error = QStringLiteral("平台 id 为空");
+    return false;
+  }
+  const QString validation = profile.validationError();
+  if (!validation.isEmpty()) {
+    if (error) *error = validation;
+    return false;
+  }
+  const QDir dir(profileDir());
+  const QString path = dir.filePath(profile.id + QStringLiteral(".json"));
+  QFile file(path);
+  if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    if (error) *error = QStringLiteral("无法写入 %1").arg(path);
+    return false;
+  }
+  file.write(QJsonDocument(profile.toJson()).toJson(QJsonDocument::Indented));
+  file.close();
+  return true;
 }
 
 void RemotePlatformRegistry::ensureBuiltinOnDisk() const {
@@ -686,7 +710,7 @@ void RemotePlatformRegistry::ensureBuiltinOnDisk() const {
     "laserProfile.swing": { "channel": "", "sign": 1, "motor": { "axis": 0, "index": 0, "sign": 1 } },
     "probe.spacing": { "channel": "", "sign": 1, "motor": { "axis": 0, "index": 1, "sign": 1 } },
     "probe.lift": { "channel": "", "sign": 1, "motors": [] },
-    "mode.interlock": { "switch": "SA", "armed": "up" },
+    "mode.interlock": { "switch": "", "armed": "up" },
     "speed.preset": { "switch": "", "down": 20, "mid": 50, "up": 80 },
     "action.enable": { "button": "" },
     "action.startCorrection": { "button": "" },

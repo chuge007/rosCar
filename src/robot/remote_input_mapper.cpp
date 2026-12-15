@@ -112,7 +112,8 @@ void RemoteInputMapper::updateArmed(int band) {
     required = -1;
   else if (profile_.mapping.interlockArmedBand == QStringLiteral("mid"))
     required = 0;
-  const bool armed = takeover_ && band == required;
+  // band == -2 表示该平台没绑定模式开关：此时只受“接管”控制，不再要求档位。
+  const bool armed = takeover_ && (band == -2 || band == required);
   if (armed == armed_) return;
   armed_ = armed;
   emit armedChanged(armed);
@@ -163,12 +164,12 @@ void RemoteInputMapper::applySample(const RemoteChannelSample &sample) {
   lastSampleMs_ = now;
 
   const int band = switchBand(sample, profile_.mapping.interlockSwitch);
-  if (band != lastInterlockBand_) {
-    lastInterlockBand_ = band;
-    updateArmed(band);
-    if (band == -2 && takeover_)
-      emit statusMessage(QStringLiteral("平台未绑定模式开关，接管保持常开"));
-  }
+  const bool bandChanged = band != lastInterlockBand_;
+  lastInterlockBand_ = band;
+  // 每帧校准：未绑定开关时也要在勾选“接管”后的下一帧生效，不能只靠档位变化触发。
+  updateArmed(band);
+  if (bandChanged && band == -2 && takeover_)
+    emit statusMessage(QStringLiteral("平台未绑定模式开关，接管保持常开"));
 
   // 急停永远生效，不受接管与档位限制。
   handleButton(sample, profile_.mapping.buttonEmergencyStop, RemoteAction::EmergencyStop,

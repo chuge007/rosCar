@@ -53,7 +53,10 @@ QVector<ZdtCanFrame> ZdtCanProtocol::stopCommand(int address) {
 }
 
 QVector<ZdtCanFrame> ZdtCanProtocol::releaseStallCommand(int address) {
-  return packetize(address, QByteArray::fromHex("0E016B"));
+  // X42S 手册 5.2.4：地址 + 0E + 辅助码 52 + 校验 6B（串口 01 0E 52 6B）。
+  // CAN 帧把地址放进 ID，数据为功能码 + 辅助码 + 校验：0E 52 6B。
+  // 辅助码写成 0x01 会被电机判为格式错误回 EE，堵转/过热/过流保护无法解除。
+  return packetize(address, QByteArray::fromHex("0E526B"));
 }
 
 } // namespace crawling

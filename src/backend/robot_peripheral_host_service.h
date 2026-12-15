@@ -108,6 +108,14 @@ class RobotPeripheralHostService final : public QObject {
   void mediaReceptionActive(bool active);
   void interruptAutoCorrection(const QString& reason);
   void safetyStop(quint64 sessionId, const QString& reason);
+  // 整车配置的权威副本在底盘服务（robot.connect 落在那里）。本服务另存一份
+  // 用于夹爪与传感器，夹爪字段以本服务为准，其余字段照底盘服务同步；不同步
+  // 就会在快照和落盘时把启动时读到的旧几何参数推回操作端。
+  void adoptDriveSettings(const crawling::DriveSettings& settings);
+  // 以底盘服务的当前配置为底、夹爪字段取 clampSource 的合并结果。对外发快照
+  // 和落盘都必须用它，不能用 settings_ 原样（那份几何可能停留在启动时刻）。
+  crawling::DriveSettings mergeWithDriveSettings(
+      const crawling::DriveSettings& clampSource) const;
   // True while the Host-internal correction loop is running or preparing.
   // Stale operator motion-lease expiries must not interrupt it.
   bool correctionRunning() const { return correctionActive_ ||

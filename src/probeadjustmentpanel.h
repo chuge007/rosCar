@@ -48,16 +48,23 @@ private:
     QComboBox *m_spacingMotorCombo = nullptr;
     QLabel *m_spacingGearLabel = nullptr;
     QLabel *m_spacingProtocolLabel = nullptr;
+    QComboBox *m_spacingDirectionCombo = nullptr;
     QDoubleSpinBox *m_minSpacingSpin = nullptr;
     QPushButton *m_resetZeroButton = nullptr;
     QDoubleSpinBox *m_targetSpacingSpin = nullptr;
     QPushButton *m_moveToSpacingButton = nullptr;
     QLabel *m_currentSpacingLabel = nullptr;
+    QDoubleSpinBox *m_measuredTravelSpin = nullptr;
+    QPushButton *m_calibrateRatioButton = nullptr;
     int m_spacingMotorAxis = -1;
     int m_spacingMotorIndex = -1;
     double m_spacingZeroDegrees = 0.0;
     bool m_spacingZeroValid = false;
+    // 仅用于间距换算：+1 角度增大→间距变大，-1 角度增大→间距变小。
+    // 与 ClampMotorSettings::sign（手动点动方向）完全独立。
+    double m_spacingDirection = 1.0;
     bool m_resetZeroPending = false;
+    int m_resetZeroAttempts = 0;
     bool m_refreshingSpacingMotors = false;
     bool m_remoteClampConnected = false;
 
@@ -65,7 +72,13 @@ private:
     void saveSpacingSettings();
     const crawling::ClampMotorSettings *spacingMotor() const;
     void onSpacingMotorChanged(int index);
+    void onSpacingDirectionChanged(int index);
+    bool ensureSpacingConnection();
+    void requestSpacingPosition();
+    bool persistSpacingMotorSettings();
     void onResetZero();
     void onMoveToSpacing();
+    void onCalibrateGearRatio();
+    bool knownSpacingPosition(double *degrees) const;
     void onPositionReceived(int axis, int index, double degrees);
 };

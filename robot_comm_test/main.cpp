@@ -146,6 +146,11 @@ public:
         bool enableDriveTest = false;
         bool clampProbe = false;
         bool clampMove = false;
+        int pulseAxis = -1;
+        int pulseIndex = -1;
+        int pulsePercent = 0;
+        int pulseMs = 0;
+        bool clearAlarmFirst = false;
         bool verbose = false;
     };
 
@@ -177,8 +182,13 @@ public:
 
         connect(sock_, &QTcpSocket::connected, this, &RobotCommTester::onConnected);
         connect(sock_, &QTcpSocket::disconnected, this, &RobotCommTester::onDisconnected);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        connect(sock_, &QAbstractSocket::errorOccurred,
+                this, &RobotCommTester::onError);
+#else
         connect(sock_, QOverload<QAbstractSocket::SocketError>::of(&QTcpSocket::error),
                 this, &RobotCommTester::onError);
+#endif
         connect(sock_, &QTcpSocket::readyRead, this, &RobotCommTester::onData);
 
         heartbeatTimer_.setParent(this);
@@ -668,6 +678,33 @@ private:
         // Probe all three axes; axes without configured motors answer
         // invalid_argument, which is itself the layout report.
         const int counts[3] = {2, 2, 2};
+        if (opt_.pulseAxis >= 0 && opt_.pulseIndex >= 0) {
+            const QJsonObject motorRef{{QStringLiteral("axis"), opt_.pulseAxis},
+                                       {QStringLiteral("index"), opt_.pulseIndex}};
+            if (opt_.clearAlarmFirst) {
+                probe.append({QStringLiteral("robot.clamp.clearAlarm"), QJsonObject(), 1200,
+                              QStringLiteral("clear clamp alarms (ZDT 0E 52 6B)")});
+            }
+            probe.append({QStringLiteral("robot.clamp.requestPosition"), motorRef, 400,
+                          QStringLiteral("position before pulse")});
+            probe.append({QStringLiteral("robot.clamp.setMotorSpeed"),
+                          QJsonObject{{QStringLiteral("axis"), opt_.pulseAxis},
+                                      {QStringLiteral("index"), opt_.pulseIndex},
+                                      {QStringLiteral("percent"), opt_.pulsePercent}},
+                          opt_.pulseMs,
+                          QStringLiteral("pulse axis %1 motor %2 percent=%3 for %4ms")
+                              .arg(opt_.pulseAxis).arg(opt_.pulseIndex)
+                              .arg(opt_.pulsePercent).arg(opt_.pulseMs)});
+            probe.append({QStringLiteral("robot.clamp.requestPosition"), motorRef, 600,
+                          QStringLiteral("position after pulse")});
+            probe.append({QStringLiteral("robot.clamp.stopMotor"), motorRef, 300,
+                          QStringLiteral("stop after pulse")});
+            probe.append({QStringLiteral("robot.clamp.positions"), QJsonObject(), 200,
+                          QStringLiteral("robot.clamp.positions (probe end)")});
+            for (int i = 0; i < probe.size(); ++i)
+                steps_.insert(stepIndex_ + i, probe.at(i));
+            return;
+        }
         for (int axis = 0; axis < 3; ++axis) {
             for (int index = 0; index < counts[axis]; ++index) {
                 const QString label = QStringLiteral("axis %1 motor %2")
@@ -1083,6 +1120,18 @@ int main(int argc, char* argv[]) {
     QCommandLineOption clampMoveOpt(
         "clamp-move",
         "Additionally pulse every clamp motor at 6% for 300ms (moves hardware)");
+    QCommandLineOption clampAxisOpt("clamp-axis",
+                                    "Single-motor pulse: clamp axis (0=X,1=Y,2=Z)", "axis");
+    QCommandLineOption clampIndexOpt("clamp-index",
+                                     "Single-motor pulse: motor index on that axis", "index");
+    QCommandLineOption clampPercentOpt("clamp-percent",
+                                       "Single-motor pulse: speed percent (-100..100)",
+                                       "percent", "50");
+    QCommandLineOption clampMsOpt("clamp-ms",
+                                  "Single-motor pulse: duration in milliseconds", "ms",
+                                  "2000");
+    QCommandLineOption clampClearOpt(
+        "clamp-clear", "Send the clamp clear-alarm command before pulsing");
     QCommandLineOption verboseOpt(QStringList() << "v" << "verbose",
                                   "Print full JSON payloads on the console");
     parser.addOption(hostOpt);
@@ -1098,6 +1147,11 @@ int main(int argc, char* argv[]) {
     parser.addOption(enableOpt);
     parser.addOption(clampOpt);
     parser.addOption(clampMoveOpt);
+    parser.addOption(clampAxisOpt);
+    parser.addOption(clampIndexOpt);
+    parser.addOption(clampPercentOpt);
+    parser.addOption(clampMsOpt);
+    parser.addOption(clampClearOpt);
     parser.addOption(verboseOpt);
     parser.process(app);
 
@@ -1116,8 +1170,14 @@ int main(int argc, char* argv[]) {
                              && (!options.iniPath.isEmpty()
                                  || !options.usbCameraIndices.isEmpty());
     options.enableDriveTest = parser.isSet(enableOpt);
-    options.clampProbe = parser.isSet(clampOpt) || parser.isSet(clampMoveOpt);
+    options.clampProbe = parser.isSet(clampOpt) || parser.isSet(clampMoveOpt)
+                         || parser.isSet(clampAxisOpt);
     options.clampMove = parser.isSet(clampMoveOpt);
+    options.pulseAxis = parser.isSet(clampAxisOpt) ? parser.value(clampAxisOpt).toInt() : -1;
+    options.pulseIndex = parser.isSet(clampIndexOpt) ? parser.value(clampIndexOpt).toInt() : -1;
+    options.pulsePercent = parser.value(clampPercentOpt).toInt();
+    options.pulseMs = parser.value(clampMsOpt).toInt();
+    options.clearAlarmFirst = parser.isSet(clampClearOpt);
 
     RobotCommTester tester(options);
     QObject::connect(&tester, &RobotCommTester::finishedNow, &app,

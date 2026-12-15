@@ -1,5 +1,4 @@
 #include "host_application.h"
-#include "host_autostart.h"
 #include "robot_app_logger.h"
 #include "usbbootstrap.h"
 
@@ -16,6 +15,7 @@
 #include <QLockFile>
 #include <QMutex>
 #include <QProcess>
+#include <QSettings>
 #include <QTextStream>
 #include <QThread>
 #include <QTimer>
@@ -166,9 +166,65 @@ void waitForPreviousHost(qint64 previousPid) {
   QThread::msleep(kAdminDeviceReleaseGraceMs);
 }
 
+// 监听地址与四个端口来自 exe 同目录的 config\host.ini（QSettings ini 格式）。
+// 文件缺失或键值非法时退回内置默认值；命令行参数始终优先，方便临时覆盖和调试。
+struct NetworkConfig {
+  QString listen = QStringLiteral("0.0.0.0");
+  uint controlPort = pa1664::remote::kDefaultControlPort;
+  uint realtimePort = pa1664::remote::kDefaultRealtimePort;
+  uint mediaPort = pa1664::remote::kDefaultMediaPort;
+  uint bulkPort = pa1664::remote::kDefaultBulkPort;
+  QString source = QStringLiteral("built-in");
+};
+
+NetworkConfig loadNetworkConfig() {
+  NetworkConfig config;
+  const QString path = QDir(QCoreApplication::applicationDirPath())
+                           .filePath(QStringLiteral("config/host.ini"));
+  if (!QFileInfo::exists(path)) return config;
+
+  QSettings ini(path, QSettings::IniFormat);
+  if (ini.status() != QSettings::NoError) {
+    qWarning().noquote() << "HOST_CONFIG_UNREADABLE" << path;
+    return config;
+  }
+
+  const auto readPort = [&ini](const QString& key, uint fallback) {
+    bool ok = false;
+    const uint value = ini.value(QStringLiteral("network/") + key).toUInt(&ok);
+    return (ok && value > 0 && value <= 65535) ? value : fallback;
+  };
+
+  const QString listen =
+      ini.value(QStringLiteral("network/listenAddress")).toString().trimmed();
+  if (!listen.isEmpty()) config.listen = listen;
+  config.controlPort = readPort(QStringLiteral("controlPort"), config.controlPort);
+  config.realtimePort =
+      readPort(QStringLiteral("realtimePort"), config.realtimePort);
+  config.mediaPort = readPort(QStringLiteral("mediaPort"), config.mediaPort);
+  config.bulkPort = readPort(QStringLiteral("bulkPort"), config.bulkPort);
+  config.source = QDir::toNativeSeparators(path);
+  return config;
+}
+
+#ifdef Q_OS_WIN
+// 主机是控制台子系统程序：双击或登录自启时 Windows 会为它单开一个控制台窗口。
+// 只有控制台由本进程独占（不是从已有的 cmd / ssh 会话里启动）时才隐藏，
+// 免得把使用者自己的终端窗口一起藏掉。想看实时输出可设 PA1664_KEEP_CONSOLE=1。
+void hideOwnConsoleIfAlone() {
+  if (!qEnvironmentVariableIsEmpty("PA1664_KEEP_CONSOLE")) return;
+  DWORD attached[2] = {0, 0};
+  if (::GetConsoleProcessList(attached, 2) != 1) return;
+  if (HWND console = ::GetConsoleWindow()) ::ShowWindow(console, SW_HIDE);
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
+#ifdef Q_OS_WIN
+  hideOwnConsoleIfAlone();
+#endif
   QCoreApplication app(argc, argv);
   QCoreApplication::setOrganizationName(QStringLiteral("PA1664"));
   QCoreApplication::setApplicationName(QStringLiteral("PA1664RobotHost"));
@@ -201,6 +257,8 @@ int main(int argc, char* argv[]) {
                         << "old ultrasound log files";
   }
 
+  const NetworkConfig networkConfig = loadNetworkConfig();
+
   QCommandLineParser parser;
   parser.setApplicationDescription(
       QStringLiteral("PA1664 小车无界面控制主机（下位机）"));
@@ -208,37 +266,26 @@ int main(int argc, char* argv[]) {
   parser.addVersionOption();
   const QCommandLineOption listenOption(
       {QStringLiteral("l"), QStringLiteral("listen")},
-      QStringLiteral("监听地址，默认 0.0.0.0。"), QStringLiteral("address"),
-      QStringLiteral("0.0.0.0"));
+      QStringLiteral("监听地址，默认取 config/host.ini 的 network/listenAddress。"),
+      QStringLiteral("address"), networkConfig.listen);
   const QCommandLineOption controlPortOption(
       QStringLiteral("control-port"), QStringLiteral("可靠控制 TCP 端口。"),
-      QStringLiteral("port"), QString::number(pa1664::remote::kDefaultControlPort));
+      QStringLiteral("port"), QString::number(networkConfig.controlPort));
   const QCommandLineOption realtimePortOption(
       QStringLiteral("realtime-port"), QStringLiteral("实时 UDP 端口。"),
-      QStringLiteral("port"), QString::number(pa1664::remote::kDefaultRealtimePort));
+      QStringLiteral("port"), QString::number(networkConfig.realtimePort));
   const QCommandLineOption mediaPortOption(
       QStringLiteral("media-port"), QStringLiteral("低延迟媒体 UDP 端口。"),
-      QStringLiteral("port"), QString::number(pa1664::remote::kDefaultMediaPort));
+      QStringLiteral("port"), QString::number(networkConfig.mediaPort));
   const QCommandLineOption bulkPortOption(
       QStringLiteral("bulk-port"), QStringLiteral("可靠批量 TCP 端口。"),
-      QStringLiteral("port"), QString::number(pa1664::remote::kDefaultBulkPort));
+      QStringLiteral("port"), QString::number(networkConfig.bulkPort));
   // 内部参数：由上一实例在“重启小车端程序”流程中带入。不放进任何 UI，
   // 手工启动主机时不需要它。
   const QCommandLineOption restartAfterPidOption(
       QStringLiteral("restart-after-pid"),
       QStringLiteral("内部使用：等待指定 PID 的旧主机进程退出后再接管。"),
       QStringLiteral("pid"));
-  const QCommandLineOption autostartOption(
-      QStringLiteral("autostart"),
-      QStringLiteral("强制登记开机自启动（忽略关闭标记与部署形态判断）。"));
-  const QCommandLineOption noAutostartOption(
-      QStringLiteral("no-autostart"), QStringLiteral("本次不处理开机自启动项。"));
-  const QCommandLineOption removeAutostartOption(
-      QStringLiteral("remove-autostart"),
-      QStringLiteral("删除开机自启动项并写入关闭标记。"));
-  parser.addOption(autostartOption);
-  parser.addOption(noAutostartOption);
-  parser.addOption(removeAutostartOption);
   parser.addOption(listenOption);
   parser.addOption(controlPortOption);
   parser.addOption(realtimePortOption);
@@ -280,32 +327,15 @@ int main(int argc, char* argv[]) {
     return 2;
   }
 
-  // 纯运维命令：只卸载自启动，不启动服务。放在单实例锁之前，
-  // 这样主机正在运行时执行也能生效（否则会被“已有实例运行”挡在前面）。
-  if (parser.isSet(removeAutostartOption)) {
-    QString removeDetail;
-    const bool removed = pa1664::remote::HostAutostart::apply(
-        pa1664::remote::HostAutostartMode::Remove, &removeDetail);
-    if (removed)
-      qInfo().noquote() << "HOST_AUTOSTART REMOVED" << removeDetail;
-    else
-      qCritical().noquote() << "HOST_AUTOSTART REMOVE_FAILED" << removeDetail;
-    return removed ? 0 : 1;
-  }
-
-  // --autostart 同样在锁之前处理：现场点 InstallAutoStart 时主机往往已经在跑，
-  // 若把登记放在锁之后会被“已有实例运行”挡掉，脚本看起来什么都没做。
-  const bool autostartForced =
-      parser.isSet(autostartOption) && !parser.isSet(noAutostartOption);
-  if (autostartForced) {
-    QString forceDetail;
-    if (pa1664::remote::HostAutostart::apply(
-            pa1664::remote::HostAutostartMode::Force, &forceDetail)) {
-      qInfo().noquote() << "HOST_AUTOSTART OK" << forceDetail;
-    } else {
-      qWarning().noquote() << "HOST_AUTOSTART NOT_INSTALLED" << forceDetail;
-    }
-  }
+  // 启动即打印生效的监听参数：日志里能直接看出用的是 host.ini 还是内置默认值，
+  // 排查“改了端口没生效”时不用再去翻启动器日志。
+  qInfo().noquote() << "HOST_CONFIG" << networkConfig.source
+                    << QStringLiteral("listen=%1").arg(address.toString())
+                    << QStringLiteral("control=%1 realtime=%2 media=%3 bulk=%4")
+                           .arg(controlPort)
+                           .arg(realtimePort)
+                           .arg(mediaPort)
+                           .arg(bulkPort);
 
   const QString lockPath = QDir(QCoreApplication::applicationDirPath())
                              .filePath(QStringLiteral("robot_host.lock"));
@@ -350,26 +380,6 @@ int main(int argc, char* argv[]) {
   if (!haveInstanceLock) {
     qCritical() << "已有 PA1664RobotHost 实例运行";
     return 3;
-  }
-
-  // 自启动自愈：第一次运行即登记，之后覆盖 exe 也不需要重装。
-  // 放在单实例锁之后，避免多个实例同时改同一个快捷方式。
-  // 任何失败只记录原因，绝不阻塞主机主服务。
-  // --remove-autostart 与 --autostart 都已在单实例锁之前处理，
-  // 这里只剩默认的 Ensure 与 --no-autostart。
-  if (!autostartForced) {
-    using pa1664::remote::HostAutostartMode;
-    const bool skipped = parser.isSet(noAutostartOption);
-    QString autostartDetail;
-    const bool installed = pa1664::remote::HostAutostart::apply(
-        skipped ? HostAutostartMode::Skip : HostAutostartMode::Ensure,
-        &autostartDetail);
-    if (skipped)
-      qInfo().noquote() << "HOST_AUTOSTART SKIPPED" << autostartDetail;
-    else if (installed)
-      qInfo().noquote() << "HOST_AUTOSTART OK" << autostartDetail;
-    else
-      qWarning().noquote() << "HOST_AUTOSTART NOT_INSTALLED" << autostartDetail;
   }
 
   pa1664::remote::HostApplication host;

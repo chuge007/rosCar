@@ -245,12 +245,14 @@ void RobotHostService::handleRequest(quint64 sessionId, quint64 requestId,
     }
     settings_ = requested;
     persistSettings(settings_);
+    emit settingsApplied(settings_);
     connectDrive(settings_, sessionId);
     qInfo().noquote()
         << "ROBOT_SETTINGS_APPLIED"
         << QStringLiteral("can_port=%1 left_id=%2 right_id=%3 left_sign=%4 "
                           "right_sign=%5 max_wheel_mps=%6 feedback_ms=%7 "
-                          "arming_ms=%8")
+                          "arming_ms=%8 wheel_radius_m=%9 track_width_m=%10 "
+                          "ratio=%11")
                .arg(settings_.wheelCanSerialPort)
                .arg(settings_.leftMotorId)
                .arg(settings_.rightMotorId)
@@ -258,7 +260,10 @@ void RobotHostService::handleRequest(quint64 sessionId, quint64 requestId,
                .arg(settings_.rightMotorSign)
                .arg(settings_.maximumWheelSpeedMps, 0, 'f', 3)
                .arg(settings_.feedbackTimeoutMs)
-               .arg(settings_.armingTimeoutMs);
+               .arg(settings_.armingTimeoutMs)
+               .arg(settings_.wheelRadiusM, 0, 'f', 5)
+               .arg(settings_.trackWidthM, 0, 'f', 5)
+               .arg(settings_.motorOutputToWheelRatio, 0, 'f', 4);
     respond(sessionId, requestId, true,
             QJsonObject{{QStringLiteral("queued"), true},
                         {QStringLiteral("settings"), driveSettingsToJson(settings_)}});
@@ -315,6 +320,7 @@ void RobotHostService::handleRequest(quint64 sessionId, quint64 requestId,
     adoptHostPorts(&requested, settings_);
     settings_ = requested;
     persistSettings(settings_);
+    emit settingsApplied(settings_);
     respond(sessionId, requestId, true, snapshot());
     return;
   }

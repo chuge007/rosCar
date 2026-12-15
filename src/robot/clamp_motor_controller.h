@@ -90,9 +90,12 @@ class ClampMotorController final : public QObject {
   int limitBlockedDirection(const ClampMotorSettings& motor, int axis, int index,
                             int percent) const;
   void handlePosition(int axis, int index, double degrees);
+  bool sendPositionQuery(const ClampMotorSettings& motor, int axis, int index,
+                         const QString& context, const QString& suffix = {});
   void pollPositions();
   void sendPositionCommand(int axis, int index, double targetDegrees);
   QHash<int, double> positions_;
+  QHash<int, int> positionQueryTickets_;
   QHash<int, int> movingPercent_;
   QHash<int, int> pendingSpeedPercent_;
   // 等待位置反馈后再下发的速度指令凭据：用于超时放弃，
@@ -116,6 +119,7 @@ class ClampMotorController final : public QObject {
   quint64 zdtSession_ = 0;
   int nextSpeedTicket_ = 0;
   int nextMwdBrakeQueryTicket_ = 0;
+  int nextPositionQueryTicket_ = 0;
   mutable QMutex settingsMutex_;
   mutable QMutex positionMutex_;
   DriveSettings settings_;

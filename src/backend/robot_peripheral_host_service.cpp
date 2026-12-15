@@ -324,7 +324,8 @@ QJsonObject RobotPeripheralHostService::snapshot() const {
               QJsonArray::fromStringList(laserDevices_));
   data.insert(QStringLiteral("usbDevices"),
               QJsonArray::fromStringList(usbDevices_));
-  data.insert(QStringLiteral("settings"), driveSettingsToJson(settings_));
+  data.insert(QStringLiteral("settings"),
+              driveSettingsToJson(mergeWithDriveSettings(settings_)));
   data.insert(QStringLiteral("correctionStatus"),
               laserCorrectionStatusToJson(lastCorrectionStatus_));
   data.insert(QStringLiteral("correctionStartPending"),
@@ -1570,6 +1571,13 @@ void RobotPeripheralHostService::handleClampRequest(
               QStringLiteral("夹子电机轴或序号无效"));
       return;
     }
+    if (!clampConnected_) {
+      // 未连接时控制器会直接丢弃请求，这里明确回错，避免上位机只看到“无反馈”。
+      respond(sessionId, requestId, false, {},
+              QStringLiteral("clamp_not_connected"),
+              QStringLiteral("前架电机未连接，请先点“连接前架电机”"));
+      return;
+    }
     if (!crawling::ClampMotorController::supportsPosition(
             settings_.clampMotors[axis][index])) {
       respond(sessionId, requestId, false, {},
@@ -1603,6 +1611,12 @@ void RobotPeripheralHostService::handleClampRequest(
               QStringLiteral("该夹子电机协议不支持位置控制"));
       return;
     }
+    if (!clampConnected_) {
+      respond(sessionId, requestId, false, {},
+              QStringLiteral("clamp_not_connected"),
+              QStringLiteral("前架电机未连接，请先点“连接前架电机”"));
+      return;
+    }
     QMetaObject::invokeMethod(
         clamp_, "moveToPosition", Qt::QueuedConnection, Q_ARG(int, axis),
         Q_ARG(int, index), Q_ARG(double, degrees));
@@ -1621,8 +1635,39 @@ void RobotPeripheralHostService::handleClampRequest(
           QStringLiteral("不支持的夹子操作：%1").arg(operation));
 }
 
+// 底盘几何、轮速、串口、相机等字段以底盘服务为准；夹爪字段取传入的那份，
+// 因为它才是夹爪控制器正在使用的配置。
+crawling::DriveSettings RobotPeripheralHostService::mergeWithDriveSettings(
+    const crawling::DriveSettings& clampSource) const {
+  if (!drive_) return clampSource;
+  crawling::DriveSettings merged = drive_->settings();
+  merged.clampCommunicationMode = clampSource.clampCommunicationMode;
+  merged.clampSerialPort = clampSource.clampSerialPort;
+  merged.clampSerialBaudRate = clampSource.clampSerialBaudRate;
+  merged.clampCanBitrate = clampSource.clampCanBitrate;
+  merged.clampNodeId = clampSource.clampNodeId;
+  merged.clampXMotorId = clampSource.clampXMotorId;
+  merged.clampYMotorId = clampSource.clampYMotorId;
+  merged.clampZMotorId = clampSource.clampZMotorId;
+  merged.clampXMotorSign = clampSource.clampXMotorSign;
+  merged.clampYMotorSign = clampSource.clampYMotorSign;
+  merged.clampZMotorSign = clampSource.clampZMotorSign;
+  merged.clampMotors = clampSource.clampMotors;
+  merged.clampMotorSyncEnabled = clampSource.clampMotorSyncEnabled;
+  return merged;
+}
+
+void RobotPeripheralHostService::adoptDriveSettings(
+    const crawling::DriveSettings& settings) {
+  settings_ = mergeWithDriveSettings(settings);
+}
+
 void RobotPeripheralHostService::applyClampSettings(
     const crawling::DriveSettings& settings, bool persist) {
+  // 先把底盘服务的当前配置拉过来（夹爪字段保留本服务的），再盖新的夹爪设置。
+  // 只靠 settingsApplied 信号存在漏事件的可能：漏一次就会在落盘和
+  // robot.clamp.settingsChanged 里把启动时的旧几何参数发给操作端。
+  settings_ = mergeWithDriveSettings(settings_);
   settings_.clampCommunicationMode = settings.clampCommunicationMode;
   settings_.clampSerialPort = settings.clampSerialPort;
   settings_.clampSerialBaudRate = settings.clampSerialBaudRate;
@@ -1637,6 +1682,12 @@ void RobotPeripheralHostService::applyClampSettings(
   settings_.clampMotors = settings.clampMotors;
   settings_.clampMotorSyncEnabled = settings.clampMotorSyncEnabled;
   clampPositions_.clear();
+  // 本服务这份整车配置的几何字段只可能来自「启动时读 ini」或「底盘服务广播」，
+  // 落盘/广播前留一条记录，操作端参数被改回旧值时能直接对上是谁带回来的。
+  appendLog(QStringLiteral("外设配置下发 轮半径=%1 mm 轮距=%2 mm 传动比=%3")
+                .arg(settings_.wheelRadiusM * 1000.0, 0, 'f', 2)
+                .arg(settings_.trackWidthM * 1000.0, 0, 'f', 1)
+                .arg(settings_.motorOutputToWheelRatio, 0, 'f', 4));
   if (persist) {
     QSettings persistent(crawling::DriveSettings::persistentFilePath(),
                          QSettings::IniFormat);

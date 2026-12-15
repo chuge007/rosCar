@@ -167,6 +167,8 @@ class RemotePlatformRegistry {
   QString lastError() const { return lastError_; }
 
   static RemotePlatformProfile builtinHc10Pro();
+  // 把界面里改过的平台配置写回 <id>.json（只写这一个品牌，不碰其它文件）。
+  bool saveProfile(const RemotePlatformProfile &profile, QString *error) const;
 
  private:
   void ensureBuiltinOnDisk() const;

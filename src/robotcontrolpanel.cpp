@@ -682,6 +682,8 @@ void RobotControlPanel::applyRemotePeripheralSnapshot(
         crawling::DriveSettings remote = m_settings;
         QString error;
         if (pa1664::remote::driveSettingsFromJson(settingsJson, &remote, &error)) {
+            logGeometryOverride(QStringLiteral("robot.clamp.settingsChanged/外设快照"),
+                                m_settings, remote);
             m_settings = remote;
             settingsToUi(m_settings);
             saveSettings();
@@ -914,6 +916,7 @@ void RobotControlPanel::onRemoteResponseReceived(
         if (!settingsJson.isEmpty() &&
             pa1664::remote::driveSettingsFromJson(settingsJson, &remoteSettings,
                                                    &settingsError)) {
+            logGeometryOverride(operation, m_settings, remoteSettings);
             m_settings = remoteSettings;
             settingsToUi(m_settings);
             saveSettings();
@@ -995,7 +998,8 @@ void RobotControlPanel::onRemoteResponseReceived(
 void RobotControlPanel::onRemoteEventReceived(const QString &eventName,
                                               const QJsonObject &data)
 {
-    const auto applySnapshot = [this](const QJsonObject &snapshot) {
+    const auto applySnapshot = [this](const QJsonObject &snapshot,
+                                      const QString &source) {
         const QJsonObject settingsJson =
             snapshot.value(QStringLiteral("settings")).toObject();
         crawling::DriveSettings remoteSettings = m_settings;
@@ -1003,6 +1007,7 @@ void RobotControlPanel::onRemoteEventReceived(const QString &eventName,
         if (!settingsJson.isEmpty() &&
             pa1664::remote::driveSettingsFromJson(settingsJson, &remoteSettings,
                                                    &error)) {
+            logGeometryOverride(source, m_settings, remoteSettings);
             m_settings = remoteSettings;
             settingsToUi(m_settings);
             saveSettings();
@@ -1018,7 +1023,7 @@ void RobotControlPanel::onRemoteEventReceived(const QString &eventName,
     if (eventName == QStringLiteral("host.ready")) {
         const QJsonObject snapshot = data.value(
             QStringLiteral("snapshot")).toObject();
-        applySnapshot(snapshot);
+        applySnapshot(snapshot, eventName);
         if (data.contains(QStringLiteral("peripherals")))
             applyRemotePeripheralSnapshot(
                 data.value(QStringLiteral("peripherals")).toObject());
@@ -1029,7 +1034,7 @@ void RobotControlPanel::onRemoteEventReceived(const QString &eventName,
             data.contains(QStringLiteral("snapshot"))
                 ? data.value(QStringLiteral("snapshot")).toObject()
                 : data;
-        applySnapshot(snapshot);
+        applySnapshot(snapshot, eventName);
         if (data.contains(QStringLiteral("peripherals")))
             applyRemotePeripheralSnapshot(
                 data.value(QStringLiteral("peripherals")).toObject());
@@ -3333,6 +3338,31 @@ crawling::DriveSettings RobotControlPanel::settingsFromUi() const
     return value;
 }
 
+// 参数"自己变回去"时，只靠日志里的来源名去定位是哪条消息带回了旧值：
+// 外设快照（robot.clamp.settingsChanged / host.peripheralsClaimed）、
+// 底盘快照（host.ready / host.sessionClaimed / robot.snapshot）都在这里留痕。
+void RobotControlPanel::logGeometryOverride(
+    const QString &source, const crawling::DriveSettings &before,
+    const crawling::DriveSettings &after)
+{
+    const auto same = [](double a, double b) {
+        return qFuzzyCompare(a + 1.0, b + 1.0);
+    };
+    if (same(before.wheelRadiusM, after.wheelRadiusM) &&
+        same(before.trackWidthM, after.trackWidthM) &&
+        same(before.motorOutputToWheelRatio, after.motorOutputToWheelRatio))
+        return;
+    appendLog(QStringLiteral("底盘几何被远程配置覆盖 source=%1 轮半径 %2→%3 mm "
+                            "轮距 %4→%5 mm 传动比 %6→%7")
+                  .arg(source.isEmpty() ? QStringLiteral("(unknown)") : source)
+                  .arg(before.wheelRadiusM * 1000.0, 0, 'f', 2)
+                  .arg(after.wheelRadiusM * 1000.0, 0, 'f', 2)
+                  .arg(before.trackWidthM * 1000.0, 0, 'f', 1)
+                  .arg(after.trackWidthM * 1000.0, 0, 'f', 1)
+                  .arg(before.motorOutputToWheelRatio, 0, 'f', 4)
+                  .arg(after.motorOutputToWheelRatio, 0, 'f', 4));
+}
+
 void RobotControlPanel::settingsToUi(const crawling::DriveSettings &settings)
 {
     setComboText(m_leftPort, settings.leftMotorSerialPort);
@@ -5312,6 +5342,9 @@ QWidget *RobotControlPanel::buildRemoteInputGroup(QWidget *parentFragment)
     m_remoteHintLabel->setStyleSheet(QStringLiteral("color:#8a94a6;font-size:11px;"));
     layout->addWidget(m_remoteHintLabel);
 
+    // 每个语义功能一行、下拉选择物理控件：现场换遥控器/改习惯直接在这里改。
+    layout->addWidget(buildRemoteMappingEditor(group));
+
     m_remoteMonitorScroll = new QScrollArea(group);
     m_remoteMonitorScroll->setWidgetResizable(true);
     m_remoteMonitorScroll->setMinimumHeight(140);
@@ -5355,6 +5388,7 @@ QWidget *RobotControlPanel::buildRemoteInputGroup(QWidget *parentFragment)
                         crawling::RemotePlatformRegistry::instance().profile(id));
                 refreshRemotePorts();
                 rebuildRemoteMonitor();
+                refreshRemoteMappingEditor();
                 saveRemoteInputSettings();
                 appendLog(QStringLiteral("实体遥控器平台已切换为 %1").arg(id));
             });
@@ -5367,6 +5401,296 @@ QWidget *RobotControlPanel::buildRemoteInputGroup(QWidget *parentFragment)
     rebuildRemoteMonitor();
     refreshRemotePorts();
     return group;
+}
+
+namespace {
+
+// 语义行：0=轴（摇杆/旋钮/滚轮），1=三档开关，2=按键。
+struct RemoteMappingRow {
+    const char *semantic;
+    const char *label;
+    int kind;
+};
+
+const RemoteMappingRow kRemoteMappingRows[] = {
+    {"drive.linear", "底盘前后（线速度）", 0},
+    {"drive.angular", "底盘转向（角速度）", 0},
+    {"drive.speed", "底盘速度增减", 0},
+    {"probe.spacing", "探头间距 X2", 0},
+    {"probe.lift", "探头升降 Z1+Z2", 0},
+    {"laserProfile.swing", "激光轮廓摆动 X1", 0},
+    {"mode.interlock", "模式互锁（三档开关）", 1},
+    {"speed.preset", "速度档（三档开关）", 1},
+    {"action.enable", "底盘使能", 2},
+    {"action.emergencyStop", "紧急停止", 2},
+    {"action.oneKeyReturn", "一键返航", 2},
+    {"action.ultrasoundStart", "超声启动", 2},
+    {"action.ultrasoundPause", "超声暂停", 2},
+    {"action.ultrasoundStop", "超声停止", 2},
+    {"action.startCorrection", "启动自动纠偏", 2},
+    {"action.stopCorrection", "停止自动纠偏", 2},
+    {"action.pauseToggle", "暂停/继续纠偏", 2},
+};
+
+int remoteMappingKind(const QString &semantic)
+{
+    for (const auto &row : kRemoteMappingRows) {
+        if (semantic == QLatin1String(row.semantic))
+            return row.kind;
+    }
+    return 2;
+}
+
+QString remoteAxisKey(const crawling::RemoteSemanticMapping &mapping,
+                      const QString &semantic)
+{
+    if (semantic == QLatin1String("drive.linear")) return mapping.linear.channel;
+    if (semantic == QLatin1String("drive.angular")) return mapping.angular.channel;
+    if (semantic == QLatin1String("drive.speed")) return mapping.driveSpeed.channel;
+    if (semantic == QLatin1String("probe.spacing")) return mapping.spacing.channel;
+    if (semantic == QLatin1String("probe.lift")) return mapping.lift.channel;
+    if (semantic == QLatin1String("laserProfile.swing"))
+        return mapping.laserProfileSwing.channel;
+    return QString();
+}
+
+int remoteAxisSign(const crawling::RemoteSemanticMapping &mapping,
+                   const QString &semantic)
+{
+    if (semantic == QLatin1String("drive.linear")) return mapping.linear.sign;
+    if (semantic == QLatin1String("drive.angular")) return mapping.angular.sign;
+    if (semantic == QLatin1String("drive.speed")) return mapping.driveSpeed.sign;
+    if (semantic == QLatin1String("probe.spacing")) return mapping.spacing.sign;
+    if (semantic == QLatin1String("probe.lift")) return mapping.lift.sign;
+    if (semantic == QLatin1String("laserProfile.swing"))
+        return mapping.laserProfileSwing.sign;
+    return 1;
+}
+
+void setRemoteAxis(crawling::RemoteSemanticMapping *mapping,
+                   const QString &semantic, const QString &key, int sign)
+{
+    if (!mapping) return;
+    crawling::RemoteAxisMapping *target = &mapping->linear;
+    if (semantic == QLatin1String("drive.angular")) target = &mapping->angular;
+    else if (semantic == QLatin1String("drive.speed")) target = &mapping->driveSpeed;
+    else if (semantic == QLatin1String("probe.spacing")) target = &mapping->spacing;
+    else if (semantic == QLatin1String("probe.lift")) target = &mapping->lift;
+    else if (semantic == QLatin1String("laserProfile.swing"))
+        target = &mapping->laserProfileSwing;
+    target->channel = key.trimmed();
+    target->sign = sign < 0 ? -1 : 1;
+}
+
+QString remoteSwitchKey(const crawling::RemoteSemanticMapping &mapping,
+                        const QString &semantic)
+{
+    if (semantic == QLatin1String("mode.interlock")) return mapping.interlockSwitch;
+    if (semantic == QLatin1String("speed.preset")) return mapping.speedSwitch;
+    return QString();
+}
+
+void setRemoteSwitch(crawling::RemoteSemanticMapping *mapping,
+                     const QString &semantic, const QString &key)
+{
+    if (!mapping) return;
+    if (semantic == QLatin1String("mode.interlock"))
+        mapping->interlockSwitch = key.trimmed();
+    else if (semantic == QLatin1String("speed.preset"))
+        mapping->speedSwitch = key.trimmed();
+}
+
+QString remoteButtonKey(const crawling::RemoteSemanticMapping &mapping,
+                        const QString &semantic)
+{
+    if (semantic == QLatin1String("action.enable")) return mapping.buttonEnable;
+    if (semantic == QLatin1String("action.emergencyStop"))
+        return mapping.buttonEmergencyStop;
+    if (semantic == QLatin1String("action.oneKeyReturn")) return mapping.buttonOneKeyReturn;
+    if (semantic == QLatin1String("action.ultrasoundStart"))
+        return mapping.buttonUltrasoundStart;
+    if (semantic == QLatin1String("action.ultrasoundPause"))
+        return mapping.buttonUltrasoundPause;
+    if (semantic == QLatin1String("action.ultrasoundStop"))
+        return mapping.buttonUltrasoundStop;
+    if (semantic == QLatin1String("action.startCorrection"))
+        return mapping.buttonStartCorrection;
+    if (semantic == QLatin1String("action.stopCorrection"))
+        return mapping.buttonStopCorrection;
+    if (semantic == QLatin1String("action.pauseToggle")) return mapping.buttonPauseToggle;
+    return QString();
+}
+
+void setRemoteButton(crawling::RemoteSemanticMapping *mapping,
+                     const QString &semantic, const QString &key)
+{
+    if (!mapping) return;
+    const QString value = key.trimmed();
+    if (semantic == QLatin1String("action.enable")) mapping->buttonEnable = value;
+    else if (semantic == QLatin1String("action.emergencyStop"))
+        mapping->buttonEmergencyStop = value;
+    else if (semantic == QLatin1String("action.oneKeyReturn"))
+        mapping->buttonOneKeyReturn = value;
+    else if (semantic == QLatin1String("action.ultrasoundStart"))
+        mapping->buttonUltrasoundStart = value;
+    else if (semantic == QLatin1String("action.ultrasoundPause"))
+        mapping->buttonUltrasoundPause = value;
+    else if (semantic == QLatin1String("action.ultrasoundStop"))
+        mapping->buttonUltrasoundStop = value;
+    else if (semantic == QLatin1String("action.startCorrection"))
+        mapping->buttonStartCorrection = value;
+    else if (semantic == QLatin1String("action.stopCorrection"))
+        mapping->buttonStopCorrection = value;
+    else if (semantic == QLatin1String("action.pauseToggle"))
+        mapping->buttonPauseToggle = value;
+}
+
+} // namespace
+
+QWidget *RobotControlPanel::buildRemoteMappingEditor(QWidget *parent)
+{
+    auto *box = new QGroupBox(QStringLiteral("通道映射（下拉选择后点“应用并保存”）"), parent);
+    auto *outer = new QVBoxLayout(box);
+
+    auto *scroll = new QScrollArea(box);
+    scroll->setWidgetResizable(true);
+    scroll->setMinimumHeight(150);
+    scroll->setMaximumHeight(230);
+    auto *body = new QWidget;
+    auto *grid = new QGridLayout(body);
+    grid->setContentsMargins(4, 4, 4, 4);
+    grid->setHorizontalSpacing(8);
+    grid->setVerticalSpacing(3);
+
+    const auto profile =
+        m_remoteMapper ? m_remoteMapper->profile()
+                       : crawling::RemotePlatformRegistry::instance().profile(
+                             m_remotePlatformId);
+
+    int row = 0;
+    for (const auto &def : kRemoteMappingRows) {
+        const QString semantic = QString::fromLatin1(def.semantic);
+        auto *label = new QLabel(QString::fromUtf8(def.label), body);
+        auto *combo = new QComboBox(body);
+        combo->setMinimumWidth(210);
+        combo->addItem(QStringLiteral("（不绑定）"), QString());
+        if (def.kind == 0) {
+            for (const auto &channel : profile.channels) {
+                if (channel.kind == crawling::RemoteChannelKind::Switch3) continue;
+                combo->addItem(QStringLiteral("%1 %2").arg(channel.key, channel.label),
+                               channel.key);
+            }
+        } else if (def.kind == 1) {
+            for (const auto &channel : profile.channels) {
+                if (channel.kind != crawling::RemoteChannelKind::Switch3) continue;
+                combo->addItem(QStringLiteral("%1 %2").arg(channel.key, channel.label),
+                               channel.key);
+            }
+        } else {
+            for (const auto &button : profile.buttons)
+                combo->addItem(button.key, button.key);
+        }
+
+        auto *sign = new QComboBox(body);
+        sign->setMinimumWidth(72);
+        if (def.kind == 0) {
+            sign->addItem(QStringLiteral("正向"), 1);
+            sign->addItem(QStringLiteral("反向"), -1);
+        } else {
+            sign->addItem(QStringLiteral("—"), 0);
+            sign->setEnabled(false);
+        }
+
+        grid->addWidget(label, row, 0);
+        grid->addWidget(combo, row, 1);
+        grid->addWidget(sign, row, 2);
+        m_remoteMappingCombos.insert(semantic, combo);
+        m_remoteSignCombos.insert(semantic, sign);
+        ++row;
+    }
+    grid->setRowStretch(row, 1);
+    scroll->setWidget(body);
+    outer->addWidget(scroll);
+
+    auto *buttons = new QHBoxLayout;
+    auto *apply = new QPushButton(QStringLiteral("应用并保存"), box);
+    auto *revert = new QPushButton(QStringLiteral("恢复当前配置"), box);
+    buttons->addWidget(apply);
+    buttons->addWidget(revert);
+    buttons->addStretch(1);
+    outer->addLayout(buttons);
+
+    connect(apply, &QPushButton::clicked, this,
+            &RobotControlPanel::applyRemoteMappingEdits);
+    connect(revert, &QPushButton::clicked, this,
+            &RobotControlPanel::refreshRemoteMappingEditor);
+
+    refreshRemoteMappingEditor();
+    return box;
+}
+
+void RobotControlPanel::refreshRemoteMappingEditor()
+{
+    if (m_remoteMappingCombos.isEmpty()) return;
+    const auto profile =
+        m_remoteMapper ? m_remoteMapper->profile()
+                       : crawling::RemotePlatformRegistry::instance().profile(
+                             m_remotePlatformId);
+    for (auto it = m_remoteMappingCombos.constBegin();
+         it != m_remoteMappingCombos.constEnd(); ++it) {
+        const QString semantic = it.key();
+        QComboBox *combo = it.value();
+        QComboBox *sign = m_remoteSignCombos.value(semantic);
+        if (!combo) continue;
+        const int kind = remoteMappingKind(semantic);
+        const QSignalBlocker comboBlocker(combo);
+        const QSignalBlocker signBlocker(sign);
+        QString key;
+        if (kind == 0) {
+            key = remoteAxisKey(profile.mapping, semantic);
+            if (sign) sign->setCurrentIndex(sign->findData(remoteAxisSign(profile.mapping, semantic)));
+        } else if (kind == 1) {
+            key = remoteSwitchKey(profile.mapping, semantic);
+        } else {
+            key = remoteButtonKey(profile.mapping, semantic);
+        }
+        const int index = combo->findData(key.trimmed());
+        combo->setCurrentIndex(index >= 0 ? index : 0);
+    }
+}
+
+void RobotControlPanel::applyRemoteMappingEdits()
+{
+    auto &registry = crawling::RemotePlatformRegistry::instance();
+    auto profile = registry.profile(m_remotePlatformId);
+    for (auto it = m_remoteMappingCombos.constBegin();
+         it != m_remoteMappingCombos.constEnd(); ++it) {
+        const QString semantic = it.key();
+        QComboBox *combo = it.value();
+        if (!combo) continue;
+        const QString key = combo->currentData().toString();
+        const int kind = remoteMappingKind(semantic);
+        if (kind == 0) {
+            QComboBox *sign = m_remoteSignCombos.value(semantic);
+            const int direction = sign ? sign->currentData().toInt() : 1;
+            setRemoteAxis(&profile.mapping, semantic, key, direction);
+        } else if (kind == 1) {
+            setRemoteSwitch(&profile.mapping, semantic, key);
+        } else {
+            setRemoteButton(&profile.mapping, semantic, key);
+        }
+    }
+
+    QString error;
+    if (!registry.saveProfile(profile, &error)) {
+        appendLog(QStringLiteral("实体遥控器映射保存失败：%1").arg(error));
+        return;
+    }
+    registry.reload();
+    if (m_remoteMapper) m_remoteMapper->setProfile(registry.profile(m_remotePlatformId));
+    refreshRemoteMappingEditor();
+    rebuildRemoteMonitor();
+    appendLog(QStringLiteral("实体遥控器通道映射已保存：%1.json").arg(m_remotePlatformId));
 }
 
 void RobotControlPanel::refreshRemotePlatforms()

@@ -71,8 +71,9 @@ ssh a@192.168.66.10 "chcp 65001 >nul && dir C:\Users\a\Desktop\robot_host\app\PA
 ## 4. 启动软件（Workbench 与 Host 都要开）
 
 ```powershell
-# 小车端 Host
-ssh a@192.168.66.10 "chcp 65001 >nul && cd /d C:\Users\a\Desktop\robot_host && start \"\" StartRobotHost.cmd"
+# 小车端 Host：直接跑 app\PA1664RobotHost.exe（启动器已移除）
+# 注意：ssh 里用 start 起的进程会随会话回收，用计划任务或 WMI 拉起
+ssh a@192.168.66.10 "chcp 65001 && schtasks /run /tn PA1664RobotHostRun"
 
 # 本地 Workbench（即使是只改 Host，也要打开，方便看界面与联调）
 start .\bin\PA1664Workbench.exe
