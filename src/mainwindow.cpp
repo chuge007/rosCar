@@ -1957,9 +1957,8 @@ void MainWindow::buildMenus()
     connect(screenLayout, &QAction::triggered,
             this, &MainWindow::showScreenLayoutDialog);
 
-    auto *information = menuBar()->addMenu(QStringLiteral("信息"));
-    auto *robotInformation = information->addAction(QStringLiteral("小车信息"));
-    connect(robotInformation, &QAction::triggered, this, [this] {
+    auto *robotConfig = menuBar()->addAction(QStringLiteral("配置"));
+    connect(robotConfig, &QAction::triggered, this, [this] {
         if (m_robotPanel)
             m_robotPanel->showInformationDialog(this);
     });

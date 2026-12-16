@@ -135,6 +135,7 @@ private slots:
     void updateUsbDevices(const QStringList &devices);
     void updateUsbConnection(int slot, bool connected, const QString &message);
     void updateClampConnection(bool connected, const QString &message);
+    void updateClampStatus(const QString &message);
     void appendLog(const QString &message);
     void onRemoteStateChanged(
         pa1664::remote::WorkbenchConnectionState state,
@@ -349,6 +350,7 @@ private:
     QLabel *m_laserFrameState = nullptr;
     QLabel *m_imuConfigState = nullptr;
     QLabel *m_clampConfigState = nullptr;
+    QLabel *m_clampDetectionState = nullptr;
     QLabel *m_imuStatus = nullptr;
     QLabel *m_laserStatus = nullptr;
     QLabel *m_usbStatus = nullptr;
@@ -426,13 +428,7 @@ private:
     QPointer<QLabel> m_dialogState;
     QPointer<QLabel> m_dialogReason;
     QPointer<QLabel> m_dialogConnection;
-    QPointer<QLabel> m_dialogTarget;
-    QPointer<QLabel> m_dialogApplied;
-    QPointer<QLabel> m_dialogLeftWheel;
-    QPointer<QLabel> m_dialogRightWheel;
-    QPointer<QLabel> m_dialogFeedback;
-    QPointer<QLabel> m_dialogSync;
-    // 实体遥控器：平台下拉、串口连接、只读通道监视（小车信息弹窗内）。
+    // 实体遥控器：平台下拉、串口连接、只读通道监视（小车配置弹窗内）。
     crawling::RemoteChannelReader *m_remoteReader = nullptr;
     crawling::RemoteInputMapper *m_remoteMapper = nullptr;
     QComboBox *m_remotePlatformCombo = nullptr;

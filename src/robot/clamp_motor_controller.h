@@ -63,7 +63,8 @@ class ClampMotorController final : public QObject {
   void move(int axis, int direction);
   void move(int axis, int direction, int speedPercent);
   void setSpeed(int axis, int percent);
-  bool ensureOpen(const ClampMotorSettings& motor);
+  // error 非空时写回底层失败原因，供连接状态显示具体电机与原因；旧调用可不传。
+  bool ensureOpen(const ClampMotorSettings& motor, QString* error = nullptr);
   QByteArray encodeFrame(std::uint32_t id, const QByteArray& data,
                          bool extended = false) const;
   bool sendCanFrame(const ClampMotorSettings& motor, std::uint32_t id,

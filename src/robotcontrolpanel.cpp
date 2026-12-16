@@ -45,6 +45,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScreen>
 #include <QSerialPortInfo>
 #include <QSettings>
 #include <QShowEvent>
@@ -343,6 +344,10 @@ RobotControlPanel::RobotControlPanel(
         connect(m_clampController,
                 &crawling::ClampMotorController::connectionChanged,
                 this, &RobotControlPanel::updateClampConnection,
+                Qt::QueuedConnection);
+        connect(m_clampController,
+                &crawling::ClampMotorController::statusChanged,
+                this, &RobotControlPanel::updateClampStatus,
                 Qt::QueuedConnection);
     }
 
@@ -1180,9 +1185,9 @@ void RobotControlPanel::onRemoteEventReceived(const QString &eventName,
         return;
     }
     if (eventName == QStringLiteral("robot.clamp.status")) {
-        if (m_clampConfigState)
-            m_clampConfigState->setText(
-                data.value(QStringLiteral("message")).toString());
+        const QString message = data.value(QStringLiteral("message")).toString();
+        if (m_clampConfigState) m_clampConfigState->setText(message);
+        updateClampStatus(message);
         return;
     }
     if (eventName == QStringLiteral("robot.clamp.position")) {
@@ -2582,7 +2587,8 @@ QWidget *RobotControlPanel::buildConfigurationPage()
     makeStableStatusLabel(m_clampConfigState);
     clampForm->addRow(QString(), buttonRow({clampConnect, clampDisconnect}));
     clampForm->addRow(QStringLiteral("连接状态"), m_clampConfigState);
-    clampForm->addRow(QStringLiteral("检测状态"), metricLabel(clamp));
+    m_clampDetectionState = metricLabel(clamp);
+    clampForm->addRow(QStringLiteral("检测状态"), m_clampDetectionState);
     connect(clampConnect, &QPushButton::clicked,
             this, &RobotControlPanel::connectConfiguredClampMotor);
     connect(clampDisconnect, &QPushButton::clicked, this, [this] {
@@ -4844,11 +4850,28 @@ void RobotControlPanel::updateUsbConnection(int slot, bool connected, const QStr
 
 void RobotControlPanel::updateClampConnection(bool connected, const QString &message)
 {
+    const QString text = message.isEmpty()
+        ? (connected ? QStringLiteral("已连接") : QStringLiteral("未连接"))
+        : message;
     if (m_clampConfigState)
-        m_clampConfigState->setText(message.isEmpty()
-                                        ? (connected ? QStringLiteral("已连接")
-                                                     : QStringLiteral("未连接"))
-                                        : message);
+        m_clampConfigState->setText(text);
+    if (m_clampDetectionState) {
+        if (connected || text.contains(QStringLiteral("连接失败")) ||
+            text.contains(QStringLiteral("未配置")))
+            m_clampDetectionState->setText(text);
+        else if (text.contains(QStringLiteral("控制链路已断开")) ||
+                 text.contains(QStringLiteral("远程主机已释放")))
+            m_clampDetectionState->setText(QStringLiteral("控制链路不可用，无法检测具体电机"));
+        else
+            m_clampDetectionState->setText(QStringLiteral("--"));
+    }
+}
+
+void RobotControlPanel::updateClampStatus(const QString &message)
+{
+    if (!m_clampDetectionState || message.isEmpty())
+        return;
+    m_clampDetectionState->setText(message);
 }
 
 void RobotControlPanel::appendLog(const QString &message)
@@ -5057,12 +5080,6 @@ void RobotControlPanel::updateInformationDialog()
     setLabel(m_dialogReason, m_reasonText);
     setLabel(m_dialogConnection, m_connected ? QStringLiteral("适配器已连接")
                                               : QStringLiteral("适配器未连接"));
-    setLabel(m_dialogTarget, m_targetText);
-    setLabel(m_dialogApplied, m_appliedText);
-    setLabel(m_dialogLeftWheel, m_leftWheelText);
-    setLabel(m_dialogRightWheel, m_rightWheelText);
-    setLabel(m_dialogFeedback, m_feedbackText);
-    setLabel(m_dialogSync, m_syncText);
 }
 
 void RobotControlPanel::emitVehicleStatus()
@@ -5090,22 +5107,22 @@ void RobotControlPanel::showInformationDialog(QWidget *parent)
 {
     if (!m_infoDialog) {
         auto *dialog = new QDialog(parent ? parent : this);
-        dialog->setWindowTitle(QStringLiteral("小车信息"));
+        dialog->setWindowTitle(QStringLiteral("小车配置"));
         dialog->setAttribute(Qt::WA_DeleteOnClose, false);
-        auto *layout = new QFormLayout(dialog);
-        m_dialogState = new QLabel(dialog);
-        m_dialogReason = new QLabel(dialog);
-        m_dialogConnection = new QLabel(dialog);
-        m_dialogTarget = new QLabel(dialog);
-        m_dialogApplied = new QLabel(dialog);
-        m_dialogLeftWheel = new QLabel(dialog);
-        m_dialogRightWheel = new QLabel(dialog);
-        m_dialogFeedback = new QLabel(dialog);
-        m_dialogSync = new QLabel(dialog);
+        // 整个内容放进外层滚动区，并限制对话框不超过可用屏幕高度，
+        // 避免窗口比屏幕还高导致下方监视区被任务栏/屏幕边缘截断。
+        auto *dialogLayout = new QVBoxLayout(dialog);
+        dialogLayout->setContentsMargins(0, 0, 0, 0);
+        auto *outerScroll = new QScrollArea(dialog);
+        outerScroll->setWidgetResizable(true);
+        outerScroll->setFrameShape(QFrame::NoFrame);
+        auto *content = new QWidget(outerScroll);
+        auto *layout = new QFormLayout(content);
+        m_dialogState = new QLabel(content);
+        m_dialogReason = new QLabel(content);
+        m_dialogConnection = new QLabel(content);
         const QList<QLabel *> dialogLabels = {
-            m_dialogState.data(), m_dialogReason.data(), m_dialogConnection.data(),
-            m_dialogTarget.data(), m_dialogApplied.data(), m_dialogLeftWheel.data(),
-            m_dialogRightWheel.data(), m_dialogFeedback.data(), m_dialogSync.data()};
+            m_dialogState.data(), m_dialogReason.data(), m_dialogConnection.data()};
         for (QLabel *label : dialogLabels) {
             label->setWordWrap(true);
             label->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -5113,19 +5130,23 @@ void RobotControlPanel::showInformationDialog(QWidget *parent)
         layout->addRow(QStringLiteral("运行状态"), m_dialogState);
         layout->addRow(QStringLiteral("状态说明"), m_dialogReason);
         layout->addRow(QStringLiteral("适配器"), m_dialogConnection);
-        layout->addRow(QStringLiteral("目标运动"), m_dialogTarget);
-        layout->addRow(QStringLiteral("实际运动"), m_dialogApplied);
-        layout->addRow(QStringLiteral("左轮"), m_dialogLeftWheel);
-        layout->addRow(QStringLiteral("右轮"), m_dialogRightWheel);
-        layout->addRow(QStringLiteral("反馈看门狗"), m_dialogFeedback);
-        layout->addRow(QStringLiteral("双轮同步"), m_dialogSync);
-        layout->addRow(buildRemoteInputGroup(dialog));
+        layout->addRow(buildRemoteInputGroup(content));
+        outerScroll->setWidget(content);
+        dialogLayout->addWidget(outerScroll);
+        const QScreen *screen = parent ? parent->screen() : nullptr;
+        if (!screen) screen = QGuiApplication::primaryScreen();
+        const QRect avail = screen ? screen->availableGeometry()
+                                   : QRect(0, 0, 1280, 900);
+        const int maxW = qMax(640, avail.width() - 40);
+        const int maxH = qMax(480, avail.height() - 40);
+        dialog->setMaximumSize(maxW, maxH);
+        dialog->setMinimumSize(qMin(640, maxW), qMin(420, maxH));
+        dialog->resize(qMin(1040, maxW), qMin(900, maxH));
         m_infoDialog = dialog;
         loadRemoteInputSettings();
     }
     m_infoDialog->show();
     updateInformationDialog();
-    m_infoDialog->adjustSize();
     m_infoDialog->raise();
     m_infoDialog->activateWindow();
 }
@@ -5404,12 +5425,7 @@ QWidget *RobotControlPanel::buildRemoteInputGroup(QWidget *parentFragment)
     m_remoteMonitorScroll->setWidgetResizable(true);
     m_remoteMonitorScroll->setMinimumHeight(140);
     m_remoteMonitorScroll->setMaximumHeight(210);
-    auto *body = new QWidget;
-    m_remoteMonitorGrid = new QGridLayout(body);
-    m_remoteMonitorGrid->setContentsMargins(4, 4, 4, 4);
-    m_remoteMonitorGrid->setHorizontalSpacing(8);
-    m_remoteMonitorGrid->setVerticalSpacing(2);
-    m_remoteMonitorScroll->setWidget(body);
+    m_remoteMonitorScroll->setFrameShape(QFrame::NoFrame);
     layout->addWidget(m_remoteMonitorScroll);
 
     connect(refresh, &QPushButton::clicked, this, [this] {
@@ -5791,13 +5807,24 @@ void RobotControlPanel::refreshRemotePorts()
 
 void RobotControlPanel::rebuildRemoteMonitor()
 {
-    if (!m_remoteMonitorGrid) return;
-    while (QLayoutItem *item = m_remoteMonitorGrid->takeAt(0)) {
-        if (QWidget *widget = item->widget()) widget->deleteLater();
-        delete item;
+    if (!m_remoteMonitorScroll) return;
+    // 旧监视区整块替换：原实现只删除顶层 QWidgetItem，子布局（按键行）
+    // 里的 QLabel 仍留在 body 上并与新控件重叠，导致文字叠影。
+    if (QWidget *oldBody = m_remoteMonitorScroll->takeWidget()) {
+        oldBody->hide();
+        oldBody->setParent(nullptr);
+        oldBody->deleteLater();
     }
+    m_remoteMonitorGrid = nullptr;
     m_remoteBars.clear();
     m_remoteIndicators.clear();
+
+    auto *body = new QWidget;
+    m_remoteMonitorGrid = new QGridLayout(body);
+    m_remoteMonitorGrid->setContentsMargins(4, 4, 4, 4);
+    m_remoteMonitorGrid->setHorizontalSpacing(8);
+    m_remoteMonitorGrid->setVerticalSpacing(2);
+    m_remoteMonitorScroll->setWidget(body);
 
     const auto profile = m_remoteMapper
                              ? m_remoteMapper->profile()

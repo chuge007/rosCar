@@ -9,6 +9,7 @@
 
 #include <QtEndian>
 #include <QDateTime>
+#include <QStringList>
 #include <QThread>
 #include <QTimer>
 
@@ -186,6 +187,7 @@ void ClampMotorController::connectDevice() {
   ++zdtSession_;
   int configured = 0;
   bool success = true;
+  QStringList failedMotors;
   for (int axisIndex = 0; axisIndex < settings_.clampMotors.size(); ++axisIndex) {
     const auto& axis = settings_.clampMotors[axisIndex];
     for (int motorIndex = 0; motorIndex < axis.size(); ++motorIndex) {
@@ -202,15 +204,20 @@ void ClampMotorController::connectDevice() {
       }
       ++configured;
       const QString context = motorContext(motor, axisIndex, motorIndex);
+      const QString motorLabel = QStringLiteral("前架 %1%2 / ID %3 / %4（%5）")
+          .arg(axisName(axisIndex)).arg(motorIndex + 1).arg(motor.motorId)
+          .arg(clampModeName(motor.communicationMode), motor.serialPort);
       AppLogger::write(QStringLiteral("CLAMP.CONNECTION"),
           QStringLiteral("event=open_request %1").arg(context));
-      if (!ensureOpen(motor)) {
+      QString openError;
+      if (!ensureOpen(motor, &openError)) {
         AppLogger::error(QStringLiteral("CLAMP.CONNECTION"),
             QStringLiteral("event=open_failed %1").arg(context));
         success = false;
-        emit statusChanged(QStringLiteral("前架 %1%2 / ID %3 / %4：%5 打开失败，电机未连接")
-            .arg(axisName(axisIndex)).arg(motorIndex + 1).arg(motor.motorId)
-            .arg(clampModeName(motor.communicationMode), motor.serialPort));
+        const QString detail = motorLabel + QStringLiteral("：") +
+            (openError.isEmpty() ? QStringLiteral("端口打开失败") : openError);
+        failedMotors.append(detail);
+        emit statusChanged(detail + QStringLiteral("，电机未连接"));
       } else {
         AppLogger::write(QStringLiteral("CLAMP.CONNECTION"),
             QStringLiteral("event=open_ok %1").arg(context));
@@ -226,7 +233,9 @@ void ClampMotorController::connectDevice() {
             AppLogger::error(QStringLiteral("CLAMP.CONNECTION"),
                 QStringLiteral("event=stop_and_brake_lock_failed %1").arg(context));
             success = false;
-            emit statusChanged(label + QStringLiteral("：接口已打开，但停止/抱闸锁定失败"));
+            const QString detail = label + QStringLiteral("：接口已打开，但停止/抱闸锁定失败");
+            failedMotors.append(detail);
+            emit statusChanged(detail);
             continue;
           }
           emit statusChanged(label + QStringLiteral("：接口已打开，已发送抱闸锁定指令，等待电机反馈"));
@@ -242,7 +251,9 @@ void ClampMotorController::connectDevice() {
         if (frames.size() != 1 ||
             !sendCanFrame(motor, frames[0].id, frames[0].data, true,
                           context + QStringLiteral(" protocol=ZDT command=probe"))) {
-          emit statusChanged(label + QStringLiteral("：接口已打开，但电机探测帧写入失败"));
+          const QString detail = label + QStringLiteral("：接口已打开，但电机探测帧写入失败");
+          failedMotors.append(detail);
+          emit statusChanged(detail);
           success = false;
           continue;
         }
@@ -263,7 +274,11 @@ void ClampMotorController::connectDevice() {
     stop();
     closePorts();
     connectionEnabled_ = false;
-    emit connectionChanged(false, QStringLiteral("前架电机连接失败，已关闭本次连接"));
+    const QString detail = failedMotors.isEmpty()
+        ? QStringLiteral("前架电机连接失败，已关闭本次连接")
+        : QStringLiteral("前架电机连接失败（%1）：%2；已关闭本次连接")
+              .arg(failedMotors.size()).arg(failedMotors.join(QStringLiteral("；")));
+    emit connectionChanged(false, detail);
   } else {
     connectionEnabled_ = configured > 0;
     emit connectionChanged(configured > 0,
@@ -512,13 +527,18 @@ QByteArray ClampMotorController::encodeFrame(std::uint32_t id,
   return out;
 }
 
-bool ClampMotorController::ensureOpen(const ClampMotorSettings& motor) {
+bool ClampMotorController::ensureOpen(const ClampMotorSettings& motor,
+                                      QString* error) {
+  const auto report = [this, error](const QString& message) {
+    if (error) *error = message;
+    emit statusChanged(message);
+    return false;
+  };
   if (!connectionEnabled_ || motor.serialPort.trimmed().isEmpty()) return false;
   const QString key = portKey(motor.serialPort);
   if (PcanCanAdapter::isPcanPort(motor.serialPort)) {
     if (motor.communicationMode == ClampCommunicationMode::MwdRs485) {
-      emit statusChanged(QStringLiteral("PCAN 是 CAN 适配器，不能用于 RS485"));
-      return false;
+      return report(QStringLiteral("PCAN 是 CAN 适配器，不能用于 RS485"));
     }
     auto* adapter = pcanPorts_.value(key, nullptr);
     if (adapter && adapter->isOpen()) return true;
@@ -544,20 +564,18 @@ bool ClampMotorController::ensureOpen(const ClampMotorSettings& motor) {
         emit connectionChanged(false, error + QStringLiteral("；请检查后重新连接"));
       });
     }
-    QString error;
-    if (adapter->open(motor.serialPort, motor.canBitrate, &error)) return true;
+    QString adapterError;
+    if (adapter->open(motor.serialPort, motor.canBitrate, &adapterError)) return true;
     AppLogger::error(QStringLiteral("CLAMP.CONNECTION"),
         QStringLiteral("event=pcan_open_error port=\"%1\" can_bitrate=%2 detail=%3")
             .arg(motor.serialPort)
             .arg(motor.canBitrate)
-            .arg(error.isEmpty() ? QStringLiteral("(no detail)") : error));
-    emit statusChanged(error);
-    return false;
+            .arg(adapterError.isEmpty() ? QStringLiteral("(no detail)") : adapterError));
+    return report(adapterError.isEmpty() ? QStringLiteral("PCAN 通道打开失败") : adapterError);
   }
   if (CandleCanAdapter::isCandlePort(motor.serialPort)) {
     if (motor.communicationMode == ClampCommunicationMode::MwdRs485) {
-      emit statusChanged(QStringLiteral("candleLight 是 CAN 适配器，不能用于 RS485"));
-      return false;
+      return report(QStringLiteral("candleLight 是 CAN 适配器，不能用于 RS485"));
     }
     auto* adapter = candlePorts_.value(key, nullptr);
     if (adapter && adapter->isOpen()) return true;
@@ -574,15 +592,14 @@ bool ClampMotorController::ensureOpen(const ClampMotorSettings& motor) {
         emit connectionChanged(false, error + QStringLiteral("；请检查后重新连接"));
       });
     }
-    QString error;
-    if (adapter->open(motor.serialPort, motor.canBitrate, &error)) return true;
+    QString adapterError;
+    if (adapter->open(motor.serialPort, motor.canBitrate, &adapterError)) return true;
     AppLogger::error(QStringLiteral("CLAMP.CONNECTION"),
         QStringLiteral("event=candle_open_error port=\"%1\" can_bitrate=%2 detail=%3")
             .arg(motor.serialPort)
             .arg(motor.canBitrate)
-            .arg(error.isEmpty() ? QStringLiteral("(no detail)") : error));
-    emit statusChanged(error);
-    return false;
+            .arg(adapterError.isEmpty() ? QStringLiteral("(no detail)") : adapterError));
+    return report(adapterError.isEmpty() ? QStringLiteral("candle 设备打开失败") : adapterError);
   }
   auto* port = ports_.value(key, nullptr);
   if (port && port->isOpen()) return true;
@@ -614,9 +631,8 @@ bool ClampMotorController::ensureOpen(const ClampMotorSettings& motor) {
   port->setStopBits(QSerialPort::OneStop);
   port->setFlowControl(QSerialPort::NoFlowControl);
   if (!port->open(QIODevice::ReadWrite)) {
-    emit statusChanged(QStringLiteral("前架端口 %1 打开失败：%2")
-                           .arg(motor.serialPort, port->errorString()));
-    return false;
+    return report(QStringLiteral("串口 %1 打开失败：%2")
+                      .arg(motor.serialPort, port->errorString()));
   }
   port->clear(QSerialPort::AllDirections);
   if (motor.communicationMode == ClampCommunicationMode::MwdRs485) return true;
@@ -629,8 +645,7 @@ bool ClampMotorController::ensureOpen(const ClampMotorSettings& motor) {
   if (bitrate.isEmpty() || !writeControl("C\r") || !writeControl(bitrate) ||
       !writeControl("O\r")) {
     port->close();
-    emit statusChanged(QStringLiteral("前架 CAN 适配器 %1 初始化失败").arg(motor.serialPort));
-    return false;
+    return report(QStringLiteral("前架 CAN 适配器 %1 初始化失败").arg(motor.serialPort));
   }
   return true;
 }
