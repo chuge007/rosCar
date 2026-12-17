@@ -105,6 +105,9 @@ QString readableBytes(qint64 bytes)
         .arg(QString::fromLatin1(units[unit]));
 }
 
+constexpr quint32 kScanSessionMagic = 0x5041534E;
+constexpr quint32 kScanSessionVersion = 4;
+
 bool copyDeviceBytes(QIODevice &source, QIODevice &target, qint64 byteCount)
 {
     QByteArray buffer;
@@ -1132,6 +1135,14 @@ void MainWindow::buildUi()
     mapBar->addStretch();
     auto *resetBView = new QPushButton(QStringLiteral("复位视图"));
     mapBar->addWidget(resetBView);
+    auto *exportImageButton = new QPushButton(QStringLiteral("导出图片"));
+    auto *exportImageMenu = new QMenu(exportImageButton);
+    auto *exportChart = exportImageMenu->addAction(QStringLiteral("仅当前图谱"));
+    auto *exportWithWaveform = exportImageMenu->addAction(QStringLiteral("当前图谱和 A 扫"));
+    connect(exportChart, &QAction::triggered, this, [this] { exportScanImage(false); });
+    connect(exportWithWaveform, &QAction::triggered, this, [this] { exportScanImage(true); });
+    exportImageButton->setMenu(exportImageMenu);
+    mapBar->addWidget(exportImageButton);
 
     m_eScan->setPaletteSettings(m_paletteMode, m_paletteLower,
                                 m_paletteUpper, m_paletteGamma);
@@ -3756,6 +3767,90 @@ void MainWindow::updateEncoderCalibration()
     updateDecoderSettings();
 }
 
+void MainWindow::exportScanImage(bool includeWaveform)
+{
+    const bool bView = m_mapTabs && m_mapTabs->currentIndex() == 1;
+    QWidget *chart = bView ? static_cast<QWidget *>(m_bScan) : m_eScan;
+    const bool hasImage = bView ? m_bScan && m_bScan->hasImage()
+                                : m_eScan && m_eScan->hasImage();
+    if (!hasImage || !chart->isVisible() || chart->size().isEmpty()) {
+        showMessage(QStringLiteral("当前图谱没有可导出的成像数据"), true);
+        return;
+    }
+    if (includeWaveform && (!m_aScan || !m_aScan->hasWaveform() || !m_aScan->isVisible())) {
+        showMessage(QStringLiteral("当前没有 A 扫波形，请先采集或选择一列 B 扫回看"), true);
+        return;
+    }
+
+    const auto depth = bView ? m_bScan->displayDepthRange() : m_eScan->displayDepthRange();
+    const QRectF plot = bView ? QRectF(m_bScan->imageTargetRect()) : m_eScan->imageTargetRect();
+    const int chartY = chart->mapTo(this, QPoint()).y();
+    const int waveY = includeWaveform ? m_aScan->mapTo(this, QPoint()).y() : chartY;
+    const int top = qMin(chartY, waveY);
+    const int waveformWidth = includeWaveform ? m_aScan->width() : 0;
+    bool drawDepthRuler = true;
+    if (includeWaveform && chartY == waveY && m_aScan->height() == chart->height()) {
+        const auto waveDepth = m_aScan->displayDepthRange();
+        drawDepthRuler = qAbs(waveDepth.first - depth.first) > 1e-6
+            || qAbs(waveDepth.second - depth.second) > 1e-6;
+    }
+    const int rulerWidth = drawDepthRuler ? 84 : 0;
+    const QPoint chartOrigin(waveformWidth + rulerWidth, chartY - top);
+    const int height = qMax(chartY + chart->height(),
+                           includeWaveform ? waveY + m_aScan->height() : chartY) - top;
+    constexpr int exportScale = 2;
+    QImage image(QSize(chartOrigin.x() + chart->width(), height) * exportScale,
+                 QImage::Format_RGB32);
+    if (image.isNull()) {
+        showMessage(QStringLiteral("无法创建导出图片"), true);
+        return;
+    }
+    image.fill(Qt::white);
+    QPainter painter(&image);
+    painter.scale(exportScale, exportScale);
+    if (includeWaveform)
+        m_aScan->render(&painter, QPoint(0, waveY - top));
+    chart->render(&painter, chartOrigin);
+    if (drawDepthRuler) {
+        painter.setFont(chart->font());
+        painter.setPen(QColor(QStringLiteral("#526475")));
+        constexpr int divisions = 20;
+        const qreal axisX = chartOrigin.x() + plot.left();
+        for (int i = 0; i <= divisions; ++i) {
+            const double fraction = double(i) / divisions;
+            const qreal y = chartOrigin.y() + plot.top() + fraction * plot.height();
+            const bool major = i % 5 == 0;
+            painter.drawLine(QPointF(axisX - (major ? 9 : 5), y), QPointF(axisX, y));
+            if (major) {
+                const double value = depth.first + fraction * (depth.second - depth.first);
+                painter.drawText(QRectF(waveformWidth, y - 10, axisX - waveformWidth - 12, 20),
+                                 Qt::AlignRight | Qt::AlignVCenter,
+                                 QStringLiteral("%1 mm").arg(value, 0, 'f', 1));
+            }
+        }
+    }
+    painter.end();
+
+    const QString pictures = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    const QString fileName = (bView ? QStringLiteral("B_scan_") : QStringLiteral("E_scan_"))
+        + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))
+        + QStringLiteral(".png");
+    QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("导出成像图片"),
+        QDir(pictures.isEmpty() ? QDir::homePath() : pictures).filePath(fileName),
+        QStringLiteral("PNG 图片 (*.png)"));
+    if (path.isEmpty())
+        return;
+    if (!path.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive))
+        path += QStringLiteral(".png");
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || !image.save(&file, "PNG") || !file.commit()) {
+        showMessage(QStringLiteral("导出成像图片失败：%1").arg(QDir::toNativeSeparators(path)), true);
+        return;
+    }
+    showMessage(QStringLiteral("已导出成像图片：%1").arg(QDir::toNativeSeparators(path)), false);
+}
+
 void MainWindow::saveScanSession()
 {
     if (m_bScans.isEmpty() && m_cScans.isEmpty()) {
@@ -3801,7 +3896,7 @@ void MainWindow::saveScanSession()
     }
     QDataStream out(&file);
     out.setByteOrder(QDataStream::LittleEndian);
-    out << quint32(0x5041534E) << quint32(3); // version 3: A/B independent encoder calibration
+    out << kScanSessionMagic << kScanSessionVersion;
 
     QSet<int> groupIds;
     for (auto it = m_bScans.constBegin(); it != m_bScans.constEnd(); ++it)
@@ -3850,7 +3945,7 @@ void MainWindow::loadScanSession()
     in.setByteOrder(QDataStream::LittleEndian);
     quint32 magic = 0, version = 0;
     in >> magic >> version;
-    if (magic != 0x5041534E || (version < 1 || version > 3)) {
+    if (magic != kScanSessionMagic || version < 1 || version > kScanSessionVersion) {
         showMessage(QStringLiteral("扫查会话文件格式不识别"), true);
         return;
     }
@@ -3861,24 +3956,44 @@ void MainWindow::loadScanSession()
         showMessage(QStringLiteral("扫查会话中的预设数量异常"), true);
         return;
     }
-    QSet<int> loadedGroupIds;
-    for (quint32 i = 0; i < groupCount; ++i) {
-        qint32 groupId = 0;
-        bool hasB = false, hasC = false;
-        in >> groupId >> hasB >> hasC;
-        if (in.status() != QDataStream::Ok || groupId < 0 || groupId > 1000000
-            || loadedGroupIds.contains(int(groupId))) {
-            showMessage(QStringLiteral("扫查会话中的预设索引损坏"), true);
-            return;
-        }
-        loadedGroupIds.insert(int(groupId));
+    const qint64 groupsOffset = file.pos();
+    const auto validateGroups = [&](bool dualAxisCalibration) {
+        if (!file.seek(groupsOffset))
+            return false;
+        in.resetStatus();
+        QSet<int> loadedGroupIds;
         BScanWidget bValidator;
         CScanWidget cValidator;
-        if ((hasB && !bValidator.loadFrom(in))
-            || (hasC && !cValidator.loadFrom(in, version >= 3))) {
-            showMessage(QStringLiteral("扫查会话中的 B 扫/路径数据不完整"), true);
+        for (quint32 i = 0; i < groupCount; ++i) {
+            qint32 groupId = 0;
+            bool hasB = false, hasC = false;
+            in >> groupId >> hasB >> hasC;
+            if (in.status() != QDataStream::Ok || groupId < 0 || groupId > 1000000
+                || loadedGroupIds.contains(int(groupId)))
+                return false;
+            loadedGroupIds.insert(int(groupId));
+            if ((hasB && !bValidator.loadFrom(in, version, true))
+                || (hasC && !cValidator.loadFrom(in, dualAxisCalibration)))
+                return false;
+        }
+        if (version == 1)
+            return true;
+
+        // Version 2 was also used by a writer with dual-axis calibration.
+        // A candidate layout must end exactly at the length-prefixed cache.
+        const qint64 cacheOffset = file.pos();
+        qint64 length = 0;
+        in >> length;
+        return in.status() == QDataStream::Ok && length >= 0
+            && length == file.bytesAvailable() && file.seek(cacheOffset);
+    };
+    bool dualAxisCalibration = version >= 3;
+    if (!validateGroups(dualAxisCalibration)) {
+        if (version != 2 || !validateGroups(true)) {
+            showMessage(QStringLiteral("扫查会话中的 B 扫、路径或 A 扫缓存数据不完整"), true);
             return;
         }
+        dualAxisCalibration = true;
     }
 
     QTemporaryFile cacheSnapshot(
@@ -3931,7 +4046,7 @@ void MainWindow::loadScanSession()
         }
     }
 
-    // Validation and cache restoration succeeded. Re-read the small B/C part
+    // Validation and cache restoration succeeded. Re-read the B/C part
     // into the live views only now, so a damaged file never clears the current scan.
     in.setDevice(nullptr);
     if (!file.seek(0)) {
@@ -3946,14 +4061,22 @@ void MainWindow::loadScanSession()
         qint32 groupId = 0;
         bool hasB = false, hasC = false;
         liveIn >> groupId >> hasB >> hasC;
-        if ((hasB && !ensureBScan(int(groupId))->loadFrom(liveIn))
-            || (hasC && !ensureCScan(int(groupId))->loadFrom(liveIn, version >= 3))) {
+        if ((hasB && !ensureBScan(int(groupId))->loadFrom(liveIn, version))
+            || (hasC && !ensureCScan(int(groupId))->loadFrom(liveIn, dualAxisCalibration))) {
             showMessage(QStringLiteral("恢复 B 扫/路径视图失败"), true);
             return;
         }
     }
     selectCurrentGroupViews();
-    showMessage(QStringLiteral("已加载扫查会话，可点击 B 扫或下方路径总览定位回看"), false);
+    if (m_bScan && m_bScan->hasImage()) {
+        const auto depth = m_bScan->displayDepthRange();
+        m_aScan->setWaveform({}, 1.0, depth.first, depth.second);
+        setScanView(1);
+    }
+    showMessage(version < kScanSessionVersion
+                    ? QStringLiteral("已加载旧版扫查会话，旧版 B 扫图像仅保留幅值")
+                    : QStringLiteral("已加载扫查会话，可点击 B 扫或下方路径总览定位回看"),
+                false);
 }
 
 void MainWindow::saveConfig()
