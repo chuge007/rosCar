@@ -118,8 +118,9 @@ constexpr double kCenterPriorityFullM = 0.010;
 constexpr double kMaximumOpposingHeadingFraction = 0.35;
 constexpr double kCenterReversalHysteresisM = 0.0030;
 constexpr double kCenterReversalReleaseM = 0.0050;
-// 一键返回纠偏起点：后退时焊道在图像右侧(e>0)需要向左打方向，
-// 因此航向目标落后于焊道切线；前视距离需大于激光扫描前伸距离才能稳定。
+// 一键返回纠偏起点：后退时焊道在图像右侧(e>0)同样需要向右打方向，
+// 与前进纠偏一致，让焊道在图像中慢慢回到中心；航向目标在焊道切线基础上
+// 叠加该横向修正。前视距离决定横向修正的灵敏度。
 constexpr double kReturnHeadingLookaheadM = 0.50;
 constexpr double kReturnHeadingGain = 1.8;
 constexpr double kReturnDistanceToleranceM = 0.002;
@@ -3169,9 +3170,9 @@ void LaserCorrectionController::advanceFromTelemetry(qint64 now) {
       if (freshDetection) {
         const double lateralErrorM =
             filteredGapValid_ ? filteredGapLateralM_ : status_.gapLateralM;
-        // 后退纠偏与前进相反：焊道偏右时车头应向左偏，让车尾向焊道靠拢。
+        // 与前进纠偏一致：焊道偏右(e>0)时向右修正，让焊道慢慢回到图像中心。
         const double desiredHeadingRad = normalizedAngle(
-            returnSeamHeadingRad_ -
+            returnSeamHeadingRad_ +
             std::atan2(lateralErrorM, kReturnHeadingLookaheadM));
         const double headingErrorRad =
             normalizedAngle(desiredHeadingRad - yawRad_);

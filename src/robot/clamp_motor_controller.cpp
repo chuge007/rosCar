@@ -152,6 +152,7 @@ void ClampMotorController::closePorts() {
   zdtProbePending_.clear();
   zdtRequestedPercent_.clear();
   zdtSpeedTickets_.clear();
+  zdtReleaseTickets_.clear();
   mwdBrakeReleased_.clear();
   mwdBrakeConfirmed_.clear();
   mwdBrakeQueryTickets_.clear();
@@ -207,6 +208,7 @@ void ClampMotorController::connectDevice() {
   zdtProbePending_.clear();
   zdtRequestedPercent_.clear();
   zdtSpeedTickets_.clear();
+  zdtReleaseTickets_.clear();
   mwdBrakeReleased_.clear();
   mwdBrakeConfirmed_.clear();
   mwdBrakeQueryTickets_.clear();
@@ -553,6 +555,28 @@ void ClampMotorController::onCanFrame(const QString& port, std::uint32_t id,
         else
           emit statusChanged(label + QStringLiteral("：停止应答异常 FE %1")
               .arg(result, 2, 16, QLatin1Char('0')));
+      } else if (command == 0x0E && data.size() == 3) {
+        zdtReleaseTickets_.remove(key);
+        if (result == 0x02) {
+          AppLogger::write(QStringLiteral("CLAMP.ALARM"),
+              QStringLiteral("event=release_stall_ack %1 result=02 cleared")
+                  .arg(motorContext(motor, axis, index)));
+          emit statusChanged(label + QStringLiteral("：RX ID=0x%1 DATA=0E 02 6B；堵转/过温/过流保护已解除")
+              .arg(static_cast<qulonglong>(id), 0, 16));
+        } else if (result == 0xE2) {
+          AppLogger::write(QStringLiteral("CLAMP.ALARM"),
+              QStringLiteral("event=release_stall_ack %1 result=E2 not_in_protection")
+                  .arg(motorContext(motor, axis, index)));
+          emit statusChanged(label + QStringLiteral("：RX ID=0x%1 DATA=0E E2 6B；当前未处于堵转保护（条件不满足）")
+              .arg(static_cast<qulonglong>(id), 0, 16));
+        } else {
+          AppLogger::warning(QStringLiteral("CLAMP.ALARM"),
+              QStringLiteral("event=release_stall_ack %1 result=%2 failed")
+                  .arg(motorContext(motor, axis, index))
+                  .arg(result, 2, 16, QLatin1Char('0')));
+          emit statusChanged(label + QStringLiteral("：解除堵转保护应答异常 0E %1 6B（EE 为格式错误/命令不支持）")
+              .arg(result, 2, 16, QLatin1Char('0')));
+        }
       }
     }
   }
@@ -1310,12 +1334,14 @@ void ClampMotorController::clearAlarms() {
           break;
         }
         case ClampCommunicationMode::ZdtCan: {
-          // ZDT：0x0E 解除堵转保护；复位本地缓存的使能/速度状态，下一次下发重新协商。
+          // ZDT：0x0E 0x52 6B 解除堵转/过热/过流保护；同时复位本地缓存的使能/速度状态，
+          // 下一次给速度重新走 F3 使能协商。CAN 单帧可能丢，这里补发并等 0x0E 应答。
           const QString key = zdtMotorKey(motor, axis, index);
           zdtRequestedPercent_.remove(key);
           zdtSpeedTickets_.remove(key);
           zdtEnablePending_.remove(key);
           zdtEnabledMotors_.remove(key);
+          zdtReleaseTickets_.remove(key);
           command = QStringLiteral("protocol=ZDT command=release_stall_0E");
           const auto frames = ZdtCanProtocol::releaseStallCommand(motor.motorId);
           ok = !frames.isEmpty();
@@ -1324,6 +1350,36 @@ void ClampMotorController::clearAlarms() {
                               context + QLatin1Char(' ') + command)) {
               ok = false;
             }
+          }
+          if (ok) {
+            const int ticket = ++nextSpeedTicket_;
+            const quint64 session = zdtSession_;
+            zdtReleaseTickets_.insert(key, ticket);
+            for (int attempt = 1; attempt <= 2; ++attempt) {
+              const QString retryCommand =
+                  command + QStringLiteral("_retry%1").arg(attempt);
+              QTimer::singleShot(attempt * 160, this,
+                  [this, motor, key, ticket, session, context, retryCommand] {
+                if (session != zdtSession_ ||
+                    zdtReleaseTickets_.value(key) != ticket) return;
+                const auto retryFrames =
+                    ZdtCanProtocol::releaseStallCommand(motor.motorId);
+                for (const auto& frame : retryFrames) {
+                  sendCanFrame(motor, frame.id, frame.data, true,
+                               context + QLatin1Char(' ') + retryCommand);
+                }
+              });
+            }
+            const QString displayLabel = QStringLiteral("前架 %1%2 / ID %3")
+                                             .arg(axisName(axis)).arg(index + 1).arg(motor.motorId);
+            QTimer::singleShot(700, this, [this, key, ticket, session, context, displayLabel] {
+              if (session != zdtSession_ ||
+                  zdtReleaseTickets_.value(key) != ticket) return;
+              zdtReleaseTickets_.remove(key);
+              AppLogger::warning(QStringLiteral("CLAMP.ZDT"),
+                  QStringLiteral("event=release_stall_timeout %1").arg(context));
+              emit statusChanged(displayLabel + QStringLiteral("：解除堵转保护指令 3 次均无应答；检查驱动板供电、CAN 与固件"));
+            });
           }
           break;
         }

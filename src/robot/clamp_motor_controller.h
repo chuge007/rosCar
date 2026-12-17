@@ -118,6 +118,8 @@ class ClampMotorController final : public QObject {
   QSet<QString> zdtProbePending_;
   QHash<QString, int> zdtRequestedPercent_;
   QHash<QString, int> zdtSpeedTickets_;
+  // 解除堵转保护（0x0E 0x52 6B）的待应答凭据：收到 0x0E 应答或重发超时后清除。
+  QHash<QString, int> zdtReleaseTickets_;
   QHash<QString, bool> mwdBrakeReleased_;
   QHash<QString, bool> mwdBrakeConfirmed_;
   QHash<QString, int> mwdBrakeQueryTickets_;

@@ -4180,17 +4180,11 @@ void RobotControlPanel::oneKeyReturn()
         return;
     }
     const auto settings = settingsFromUi();
-    const double scale = m_speedSlider ? m_speedSlider->value() / 100.0 : 1.0;
-    const double synchronizedLimit =
-        crawling::WheelMotorConfig::kMaximumSynchronizedMotorSpeedDps *
-        settings.wheelRadiusM * kRadiansPerDegree /
-        settings.motorOutputToWheelRatio;
-    const double linearLimit =
-        std::min(settings.maximumLinearSpeedMps, synchronizedLimit);
     const double hostSpeedLimit =
         std::min(settings.maximumLinearSpeedMps, settings.maximumWheelSpeedMps);
+    // 一键返回速度与前进自动纠偏保持一致，不再跟随手动速度滑轨。
     const double returnSpeedMps = std::max(
-        0.001, std::min(linearLimit * std::max(0.05, scale),
+        0.001, std::min(m_correctionSpeed.number() / kMillimetersPerMeter,
                         std::max(0.001, hostSpeedLimit * 0.8)));
 
     clearJogLatch();
