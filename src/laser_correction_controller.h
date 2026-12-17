@@ -97,6 +97,12 @@ struct LaserCorrectionSettings {
 struct LaserCorrectionStatus {
   bool active = false;
   bool paused = false;
+  // 一键返回纠偏起点：后退过程中若识别到焊道则沿焊道反向纠偏，
+  // 丢失焊道时继续直行后退，到达目标里程后停车。
+  bool returnToStart = false;
+  bool returnCompleted = false;
+  double returnTravelM = 0.0;
+  double returnTargetM = 0.0;
   bool gapValid = false;
   bool horizontalLaser = true;
   // Position in the full camera axis. gapCenterRatio remains the position
@@ -170,6 +176,8 @@ class LaserCorrectionController final : public QObject {
   // 现场无法区分"谁停的纠偏"。
   void requestStop(const QString& reason);
   void setPaused(bool paused);
+  // 一键返回纠偏起点：以 speedMps 后退 distanceM，过程中按焊道检测做反向纠偏。
+  void startReturnToStart(double speedMps, double distanceM);
   void shutdown();
   void processCameraImage(const QImage& image);
   void processProfileFrame(const QVector<QVector3D>& points, quint32 sourceFrameNumber,
@@ -237,6 +245,7 @@ class LaserCorrectionController final : public QObject {
     SurveyReturn,
     PauseBeforeTracking,
     TrackingForward,
+    ReturnToStart,
   };
 
   bool telemetryUsable(const crawling::DriveTelemetry& telemetry) const;
@@ -369,6 +378,11 @@ class LaserCorrectionController final : public QObject {
   double rightTargetMps_ = 0.0;
   double phaseTravelM_ = 0.0;
   double surveyTravelM_ = 0.0;
+  double returnSpeedMps_ = 0.0;
+  double returnTargetDistanceM_ = 0.0;
+  double returnTravelM_ = 0.0;
+  double returnSeamHeadingRad_ = 0.0;
+  bool returnCompleted_ = false;
   double segmentStartYawRad_ = 0.0;
   qint64 lastMotionProgressMs_ = -1;
   double lastSampleLongitudinalM_ = -1.0;

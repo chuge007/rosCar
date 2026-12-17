@@ -104,7 +104,8 @@ private:
     void endJog(QPushButton *button, bool *flag);
     // 一键返回纠偏起点：轮端里程记录、闭环倒退与按钮状态。
     void updateReturnButtonState();
-    void finishReturn(const QString &reason, bool completed);
+    void finishReturn(const QString &reason, bool completed,
+                      bool stopController = true);
 
 private slots:
     void refreshPorts();

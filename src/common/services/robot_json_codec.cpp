@@ -509,6 +509,10 @@ QJsonObject laserCorrectionStatusToJson(
   return QJsonObject{
       {QStringLiteral("active"), status.active},
       {QStringLiteral("paused"), status.paused},
+      {QStringLiteral("returnToStart"), status.returnToStart},
+      {QStringLiteral("returnCompleted"), status.returnCompleted},
+      {QStringLiteral("returnTravelM"), status.returnTravelM},
+      {QStringLiteral("returnTargetM"), status.returnTargetM},
       {QStringLiteral("gapValid"), status.gapValid},
       {QStringLiteral("horizontalLaser"), status.horizontalLaser},
       {QStringLiteral("gapAbsoluteCenterRatio"),
@@ -549,6 +553,10 @@ bool laserCorrectionStatusFromJson(const QJsonObject& json,
   crawling::LaserCorrectionStatus value = *status;
   readStatusBool(json, "active", &value.active);
   readStatusBool(json, "paused", &value.paused);
+  readStatusBool(json, "returnToStart", &value.returnToStart);
+  readStatusBool(json, "returnCompleted", &value.returnCompleted);
+  readStatusDouble(json, "returnTravelM", &value.returnTravelM);
+  readStatusDouble(json, "returnTargetM", &value.returnTargetM);
   readStatusBool(json, "gapValid", &value.gapValid);
   readStatusBool(json, "horizontalLaser", &value.horizontalLaser);
   readStatusDouble(json, "gapAbsoluteCenterRatio",

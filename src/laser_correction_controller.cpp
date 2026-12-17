@@ -118,6 +118,11 @@ constexpr double kCenterPriorityFullM = 0.010;
 constexpr double kMaximumOpposingHeadingFraction = 0.35;
 constexpr double kCenterReversalHysteresisM = 0.0030;
 constexpr double kCenterReversalReleaseM = 0.0050;
+// 一键返回纠偏起点：后退时焊道在图像右侧(e>0)需要向左打方向，
+// 因此航向目标落后于焊道切线；前视距离需大于激光扫描前伸距离才能稳定。
+constexpr double kReturnHeadingLookaheadM = 0.50;
+constexpr double kReturnHeadingGain = 1.8;
+constexpr double kReturnDistanceToleranceM = 0.002;
 constexpr int kCenterReversalConfirmationFrames = 2;
 
 double clamp(double value, double low, double high) {
@@ -854,6 +859,50 @@ void LaserCorrectionController::setPaused(bool paused) {
   watchdog_.start();
   emit logMessage(CRAWLING_TEXT("自动纠偏已继续，沿用暂停前的纠偏进度"));
   publishStatus();
+}
+
+void LaserCorrectionController::startReturnToStart(double speedMps,
+                                                   double distanceM) {
+  if (!std::isfinite(speedMps) || speedMps <= 0.0 ||
+      !std::isfinite(distanceM) || distanceM <= 0.0) {
+    emit logMessage(CRAWLING_TEXT("一键返回参数无效，未启动"));
+    return;
+  }
+  // 上一次纠偏拟合出的焊道切线在旧里程系内；返回会话把当前姿态清零，
+  // 因此转成相对当前车体航向的切线角。
+  const double headingSnapshot =
+      lastGuidanceFitMs_ >= 0 ? desiredHeadingRad_ : yawRad_;
+  const double relativeSeamHeading =
+      normalizedAngle(headingSnapshot - yawRad_);
+  resetSession();
+  returnSpeedMps_ = speedMps;
+  returnTargetDistanceM_ = distanceM;
+  returnTravelM_ = 0.0;
+  returnSeamHeadingRad_ = relativeSeamHeading;
+  returnCompleted_ = false;
+  watchdog_.start();
+  enabledAtMs_ = clock_.elapsed();
+  status_.active = true;
+  status_.paused = false;
+  status_.returnToStart = true;
+  status_.returnCompleted = false;
+  status_.returnTravelM = 0.0;
+  status_.returnTargetM = distanceM;
+  setPhase(Phase::ReturnToStart,
+           CRAWLING_TEXT("一键返回纠偏起点：沿焊道反向纠偏后退"));
+  emit logMessage(
+      CRAWLING_TEXT("一键返回纠偏起点已启动：后退 %1 mm，速度 %2 mm/s，"
+                    "识别到焊道时沿焊道纠偏后退，丢失焊道时直行继续返回")
+          .arg(distanceM * 1000.0, 0, 'f', 1)
+          .arg(speedMps * 1000.0, 0, 'f', 1));
+  emit diagnosticLogMessage(QStringLiteral(
+      "event=return_to_start_started session=%1 distance_m=%2 speed_mps=%3 "
+      "seam_heading_rad=%4")
+      .arg(trajectorySessionId_)
+      .arg(distanceM, 0, 'f', 6)
+      .arg(speedMps, 0, 'f', 6)
+      .arg(relativeSeamHeading, 0, 'f', 6));
+  commandImmediateStop(status_.reason);
 }
 
 void LaserCorrectionController::processCameraFrame(
@@ -2663,12 +2712,13 @@ qint64 LaserCorrectionController::telemetrySessionStopMs() const {
 }
 
 bool LaserCorrectionController::phaseNeedsLaser() const {
-  return status_.active;
+  // 一键返回过程中焊道丢失也要继续直行倒退，不因图像超时停车。
+  return status_.active && phase_ != Phase::ReturnToStart;
 }
 
 bool LaserCorrectionController::phaseMoves() const {
   return phase_ == Phase::SurveyForward || phase_ == Phase::SurveyReturn ||
-         phase_ == Phase::TrackingForward;
+         phase_ == Phase::TrackingForward || phase_ == Phase::ReturnToStart;
 }
 
 bool LaserCorrectionController::wheelsStopped() const {
@@ -2952,6 +3002,9 @@ void LaserCorrectionController::integrateWheelMotion(
        std::abs(previousRightSpeedMps) + std::abs(rightSpeedMps_)) *
       0.25 * deltaSeconds;
   if (wheelTravel <= 1e-8) return;
+  if (phase_ == Phase::ReturnToStart) {
+    returnTravelM_ += wheelTravel;
+  }
   if (phase_ == Phase::PauseBeforeReturn) {
     // Include the short stopping coast in the distance that must be driven
     // back; otherwise every cycle would restart slightly ahead of its origin.
@@ -3093,6 +3146,54 @@ void LaserCorrectionController::advanceFromTelemetry(qint64 now) {
       applyCommand(-settings_.targetSpeedMps, 0.0, deltaSeconds);
       if (!status_.active) return;
       status_.reason = runningReason();
+      return;
+    }
+
+    case Phase::ReturnToStart: {
+      status_.segmentProgressM =
+          clamp(returnTravelM_, 0.0, returnTargetDistanceM_);
+      status_.returnTravelM = returnTravelM_;
+      status_.returnTargetM = returnTargetDistanceM_;
+      if (returnTravelM_ + kReturnDistanceToleranceM >= returnTargetDistanceM_) {
+        returnCompleted_ = true;
+        stop(CRAWLING_TEXT("已返回纠偏起点"));
+        return;
+      }
+      const bool freshDetection =
+          status_.gapValid && !detectionHeld_ &&
+          lastValidDetectionMs_ >= phaseStartedMs_ &&
+          now - lastValidDetectionMs_ <= settings_.detectionTimeoutMs &&
+          !reacquisitionPending_;
+      double targetAngular = 0.0;
+      double curvatureLimit = settings_.maximumCurvatureRadPerM;
+      if (freshDetection) {
+        const double lateralErrorM =
+            filteredGapValid_ ? filteredGapLateralM_ : status_.gapLateralM;
+        // 后退纠偏与前进相反：焊道偏右时车头应向左偏，让车尾向焊道靠拢。
+        const double desiredHeadingRad = normalizedAngle(
+            returnSeamHeadingRad_ -
+            std::atan2(lateralErrorM, kReturnHeadingLookaheadM));
+        const double headingErrorRad =
+            normalizedAngle(desiredHeadingRad - yawRad_);
+        const double confidenceWeight =
+            clamp(status_.confidence / kFullCenterFeedbackConfidence,
+                  0.20, 1.0);
+        targetAngular = clamp(
+            kReturnHeadingGain * confidenceWeight * headingErrorRad,
+            -settings_.maxAngularRadps, settings_.maxAngularRadps);
+        curvatureLimit =
+            settings_.maximumCurvatureRadPerM +
+            (kLargeOffsetCurvatureRadPerM - settings_.maximumCurvatureRadPerM) *
+                clamp(std::abs(lateralErrorM) / kLaserCenterTurnErrorM,
+                      0.0, 1.0);
+      }
+      applyCommand(-returnSpeedMps_, targetAngular, deltaSeconds,
+                   curvatureLimit);
+      if (!status_.active) return;
+      status_.reason =
+          freshDetection
+              ? CRAWLING_TEXT("正在沿焊道纠偏后退返回纠偏起点")
+              : CRAWLING_TEXT("未识别到焊道，直行后退返回纠偏起点");
       return;
     }
 
@@ -4265,6 +4366,11 @@ void LaserCorrectionController::resetSession() {
   rightTargetMps_ = 0.0;
   phaseTravelM_ = 0.0;
   surveyTravelM_ = 0.0;
+  returnSpeedMps_ = 0.0;
+  returnTargetDistanceM_ = 0.0;
+  returnTravelM_ = 0.0;
+  returnSeamHeadingRad_ = 0.0;
+  returnCompleted_ = false;
   segmentStartYawRad_ = 0.0;
   odometryLongitudinalM_ = 0.0;
   odometryLateralM_ = 0.0;
@@ -4429,6 +4535,8 @@ QString LaserCorrectionController::phaseName(Phase phase) const {
       return CRAWLING_TEXT("跟踪前停稳");
     case Phase::TrackingForward:
       return CRAWLING_TEXT("分段跟踪");
+    case Phase::ReturnToStart:
+      return CRAWLING_TEXT("返回纠偏起点");
   }
   return CRAWLING_TEXT("未知");
 }
@@ -4449,6 +4557,8 @@ QString LaserCorrectionController::runningReason() const {
       return CRAWLING_TEXT("路径拟合完成，等待车体停稳");
     case Phase::TrackingForward:
       return CRAWLING_TEXT("柔性纠偏前进并采集下一段");
+    case Phase::ReturnToStart:
+      return CRAWLING_TEXT("沿焊道纠偏后退，返回上一次纠偏起点");
   }
   return {};
 }
@@ -4602,6 +4712,8 @@ double LaserCorrectionController::laserBoundaryMargin(qint64 now) const {
 
 bool LaserCorrectionController::stopIfScanBoundaryUnsafe(qint64 now) {
   if (!status_.active) return false;
+  // 返回过程中焊道出界/丢失只退出反向纠偏、继续直行后退，不停车。
+  if (phase_ == Phase::ReturnToStart) return false;
   const qint64 age = std::max<qint64>(0, now -
       (boundaryObservationMs_ >= 0 ? boundaryObservationMs_ : enabledAtMs_));
   // A detector rejection is not equivalent to a camera outage. While fresh
@@ -4754,7 +4866,8 @@ void LaserCorrectionController::applyCommand(double targetLinearMps,
       (now - boundaryObservationMs_ <= kBoundaryObservationGraceMs ||
        (boundaryCandidateRecoveryActive_ &&
         boundaryCandidateRecoveryUntilMs_ >= now));
-  const bool containment = phaseMoves() && containmentObservationFresh &&
+  const bool containment = phaseMoves() && phase_ != Phase::ReturnToStart &&
+      containmentObservationFresh &&
       boundaryContainmentActive_ && returnDirection != 0;
   if (containment) {
     const double wheelLimit =
@@ -4792,7 +4905,8 @@ void LaserCorrectionController::applyCommand(double targetLinearMps,
   // exploratory term on the next control cycle.
   const bool freshSourceFrame = lastImageMs_ >= enabledAtMs_ &&
       now - lastImageMs_ <= settings_.imageTimeoutMs;
-  if (phaseMoves() && !containment && detectionHeld_ && freshSourceFrame &&
+  if (phaseMoves() && phase_ != Phase::ReturnToStart && !containment &&
+      detectionHeld_ && freshSourceFrame &&
       lastValidDetectionMs_ >= enabledAtMs_) {
     const qint64 heldAgeMs = std::max<qint64>(0, now -
         lastValidDetectionMs_);
@@ -4913,6 +5027,8 @@ void LaserCorrectionController::commandImmediateStop(const QString& reason) {
 
 void LaserCorrectionController::stop(const QString& reason) {
   const bool wasActive = status_.active;
+  const bool wasReturning = phase_ == Phase::ReturnToStart;
+  const bool returnCompleted = wasReturning && returnCompleted_;
   const Phase stoppedPhase = phase_;
   const double stoppedHeadingErrorRad = status_.headingErrorRad;
   const double stoppedLinearMps = status_.linearCommandMps;
@@ -4953,6 +5069,10 @@ void LaserCorrectionController::stop(const QString& reason) {
   pausedAtMs_ = -1;
   status_.linearCommandMps = 0.0;
   status_.angularCommandRadps = 0.0;
+  status_.returnToStart = wasReturning;
+  status_.returnCompleted = returnCompleted;
+  status_.returnTravelM = returnTravelM_;
+  status_.returnTargetM = returnTargetDistanceM_;
   phase_ = Phase::Idle;
   status_.phase = phaseName(phase_);
   status_.reason = reason;

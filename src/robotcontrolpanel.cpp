@@ -78,7 +78,6 @@ constexpr double kRadiansPerDegree = 0.017453292519943295;
 // 一键返回：低于 1 mm 视为没有有效纠偏里程；停到 3 mm 内即认为回到出发点；
 // 超时或遥测断档时主动停车，不让底盘无限倒退。
 constexpr double kReturnMinTravelM = 0.001;
-constexpr double kReturnToleranceM = 0.003;
 constexpr qint64 kReturnTimeoutMs = 60000;
 constexpr qint64 kReturnTelemetryTimeoutMs = 3000;
 
@@ -892,6 +891,12 @@ void RobotControlPanel::onRemoteResponseReceived(
                 ? QStringLiteral("小车主机拒绝启动自动纠偏")
                 : errorText;
             updateCorrectionStatus(stopped);
+        } else if (operation ==
+                   QStringLiteral("robot.autoCorrection.returnStart")) {
+            finishReturn(errorText.isEmpty()
+                             ? QStringLiteral("小车主机拒绝一键返回")
+                             : errorText,
+                         false, false);
         } else if (operation == QStringLiteral("robot.autoCorrection.pause") ||
                    operation == QStringLiteral("robot.autoCorrection.stop") ||
                    operation == QStringLiteral("robot.autoCorrection.status")) {
@@ -1233,6 +1238,31 @@ void RobotControlPanel::onRemoteEventReceived(const QString &eventName,
     }
     if (eventName == QStringLiteral("robot.clamp.settingsChanged")) {
         applyRemotePeripheralSnapshot(data);
+        return;
+    }
+    if (eventName == QStringLiteral("robot.returnToStart.started")) {
+        appendLog(QStringLiteral("小车主机已开始一键返回纠偏起点：倒退 %1 mm，速度 %2 mm/s")
+                      .arg(data.value(QStringLiteral("distanceM")).toDouble() *
+                               kMillimetersPerMeter, 0, 'f', 1)
+                      .arg(data.value(QStringLiteral("speedMps")).toDouble() *
+                               kMillimetersPerMeter, 0, 'f', 1));
+        return;
+    }
+    if (eventName == QStringLiteral("robot.returnToStart.finished")) {
+        const bool completed =
+            data.value(QStringLiteral("completed")).toBool(false);
+        const QString reason =
+            data.value(QStringLiteral("reason"))
+                .toString(completed ? QStringLiteral("已返回纠偏起点")
+                                    : QStringLiteral("一键返回已中止"));
+        finishReturn(reason, completed, false);
+        return;
+    }
+    if (eventName == QStringLiteral("robot.returnToStart.failed")) {
+        const QString reason =
+            data.value(QStringLiteral("reason"))
+                .toString(QStringLiteral("小车主机一键返回失败"));
+        finishReturn(reason, false, false);
         return;
     }
     if (eventName == QStringLiteral("robot.autoCorrection.starting")) {
@@ -4069,7 +4099,8 @@ void RobotControlPanel::sendMotionCommand()
     // 松键/状态丢失事件会发出最后一个零速 MotionSetpoint 包，在主机端
     // 激活 200 ms 运动租约，租约到期触发的 motion_lease_expired 安全停车
     // 会把刚启动的纠偏一并停止。
-    if (m_autoCorrectionActive || m_autoCorrectionStartPending) return;
+    if (m_autoCorrectionActive || m_autoCorrectionStartPending || m_returning)
+        return;
     if (m_remoteSession) {
         if (!m_remoteLinkReady || !m_connected) {
             m_remoteSession->clearMotion();
@@ -4148,21 +4179,88 @@ void RobotControlPanel::oneKeyReturn()
         appendLog(QStringLiteral("底盘未处于使能状态，请先点击“底盘使能”再一键返回"));
         return;
     }
+    const auto settings = settingsFromUi();
+    const double scale = m_speedSlider ? m_speedSlider->value() / 100.0 : 1.0;
+    const double synchronizedLimit =
+        crawling::WheelMotorConfig::kMaximumSynchronizedMotorSpeedDps *
+        settings.wheelRadiusM * kRadiansPerDegree /
+        settings.motorOutputToWheelRatio;
+    const double linearLimit =
+        std::min(settings.maximumLinearSpeedMps, synchronizedLimit);
+    const double hostSpeedLimit =
+        std::min(settings.maximumLinearSpeedMps, settings.maximumWheelSpeedMps);
+    const double returnSpeedMps = std::max(
+        0.001, std::min(linearLimit * std::max(0.05, scale),
+                        std::max(0.001, hostSpeedLimit * 0.8)));
+
     clearJogLatch();
     m_forward = m_left = m_right = false;
+    m_reverse = false;
+    // 先清掉之前残留的手动运动指令，再切到主机/控制器的返回闭环通道。
+    sendMotionCommand();
     m_returnTargetM = m_correctionTravelM;
     m_returnTravelM = 0.0;
     m_returnTelemetryMs = -1;
     m_returnClock.restart();
     m_returning = true;
-    m_reverse = true;
-    sendMotionCommand();
     updateReturnButtonState();
-    appendLog(QStringLiteral("一键返回已启动：按轮端里程倒退 %1 mm 回到纠偏出发点")
+
+    crawling::LaserCorrectionSettings correctionSettings;
+    correctionSettings.targetSpeedMps =
+        m_correctionSpeed.number() / kMillimetersPerMeter;
+    correctionSettings.segmentLengthM =
+        m_correctionSegment.number() / kMillimetersPerMeter;
+    correctionSettings.proportionalGain = m_correctionKp.number();
+    correctionSettings.derivativeGain = m_correctionKd.number();
+    correctionSettings.imageTimeoutMs = m_laserInputTimeout->value();
+    correctionSettings.wheelRadiusM = m_settings.wheelRadiusM;
+    correctionSettings.trackWidthM = m_settings.trackWidthM;
+    correctionSettings.minimumInnerWheelRatio =
+        m_settings.minimumInnerWheelRatio;
+    correctionSettings.detector.profileTuning = m_profileWeldTuning;
+    correctionSettings.detector.profileTemplates = m_profileTemplates;
+    correctionSettings.detector.profileDetectionMode = m_profileDetectionMode
+        ? static_cast<crawling::ProfileDetectionMode>(
+              m_profileDetectionMode->currentData().toInt())
+        : crawling::ProfileDetectionMode::BaselineShoulder;
+
+    if (m_remoteSession) {
+        if (!m_remoteLinkReady) {
+            finishReturn(QStringLiteral("小车主机链路未就绪，一键返回未启动"),
+                         false, false);
+            return;
+        }
+        m_remoteSession->request(
+            QStringLiteral("robot.autoCorrection.returnStart"),
+            QJsonObject{
+                {QStringLiteral("settings"),
+                 pa1664::remote::laserCorrectionSettingsToJson(
+                     correctionSettings)},
+                {QStringLiteral("speedMps"), returnSpeedMps},
+                {QStringLiteral("distanceM"), m_returnTargetM}});
+    } else if (m_correctionController) {
+        QMetaObject::invokeMethod(m_correctionController, "setSettings",
+                                  Qt::QueuedConnection,
+                                  Q_ARG(crawling::LaserCorrectionSettings,
+                                        correctionSettings));
+        QMetaObject::invokeMethod(
+            m_correctionController, "startReturnToStart", Qt::QueuedConnection,
+            Q_ARG(double, returnSpeedMps),
+            Q_ARG(double, m_returnTargetM));
+    } else {
+        finishReturn(QStringLiteral("一键返回控制器未就绪"), false, false);
+        return;
+    }
+    if (m_correctionStatus)
+        m_correctionStatus->setText(
+            QStringLiteral("一键返回：正在返回上一次纠偏起点"));
+    appendLog(QStringLiteral("一键返回已启动：按轮端里程倒退 %1 mm 回到上一次"
+                             "自动纠偏起点（识别到焊道时沿焊道纠偏后退）")
                   .arg(m_returnTargetM * kMillimetersPerMeter, 0, 'f', 1));
 }
 
-void RobotControlPanel::finishReturn(const QString &reason, bool completed)
+void RobotControlPanel::finishReturn(const QString &reason, bool completed,
+                                     bool stopController)
 {
     if (!m_returning)
         return;
@@ -4172,15 +4270,27 @@ void RobotControlPanel::finishReturn(const QString &reason, bool completed)
     m_reverse = false;
     m_returnTravelM = 0.0;
     m_returnTelemetryMs = -1;
+    const bool wasCompleted = completed;
+    if (stopController) {
+        if (m_remoteSession) {
+            if (m_remoteLinkReady)
+                m_remoteSession->request(
+                    QStringLiteral("robot.autoCorrection.returnStop"));
+        } else if (m_correctionController) {
+            QMetaObject::invokeMethod(
+                m_correctionController, "requestStop", Qt::QueuedConnection,
+                Q_ARG(QString, reason));
+        }
+    }
     sendMotionCommand();
-    if (completed)
+    if (wasCompleted)
         m_correctionTravelM = 0.0;
     updateReturnButtonState();
     appendLog(reason);
     crawling::AppLogger::write(
         QStringLiteral("CORRECTION.RETURN"),
         QStringLiteral("event=one_key_return completed=%1 target_mm=%2 travelled_mm=%3 reason=%4")
-            .arg(completed ? 1 : 0)
+            .arg(wasCompleted ? 1 : 0)
             .arg(targetM * kMillimetersPerMeter, 0, 'f', 1)
             .arg(travelledM * kMillimetersPerMeter, 0, 'f', 1)
             .arg(reason));
@@ -4216,8 +4326,6 @@ void RobotControlPanel::updateTelemetry(const crawling::DriveTelemetry &telemetr
                     m_returnClock.elapsed() - m_returnTelemetryMs >
                         kReturnTelemetryTimeoutMs)) {
             finishReturn(QStringLiteral("一键返回遥测中断或超时，已停车"), false);
-        } else if (m_returnTravelM + kReturnToleranceM >= m_returnTargetM) {
-            finishReturn(QStringLiteral("已倒退回纠偏出发点"), true);
         }
     }
     updateReturnButtonState();
@@ -4717,6 +4825,31 @@ void RobotControlPanel::stopAutoCorrection()
 void RobotControlPanel::updateCorrectionStatus(
     const crawling::LaserCorrectionStatus &status)
 {
+    if (status.returnToStart) {
+        // 一键返回走独立的返回闭环：不切换“自动纠偏启动/运行”状态。
+        if (status.active) {
+            if (m_correctionStatus) {
+                m_correctionStatus->setText(
+                    status.reason.isEmpty()
+                        ? QStringLiteral("正在返回上一次纠偏起点")
+                        : status.reason);
+            }
+            return;
+        }
+        if (m_returning) {
+            finishReturn(status.reason.isEmpty()
+                             ? QStringLiteral("已返回纠偏起点")
+                             : status.reason,
+                         status.returnCompleted, false);
+        }
+        if (m_correctionStatus) {
+            m_correctionStatus->setText(
+                status.reason.isEmpty()
+                    ? QStringLiteral("未启动")
+                    : status.reason);
+        }
+        return;
+    }
     if (!m_correctionStatus)
         return;
     if (!status.active) {

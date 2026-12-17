@@ -153,6 +153,8 @@ class RobotPeripheralHostService final : public QObject {
                                const QJsonObject& data);
   void startAutoCorrection(quint64 sessionId, quint64 requestId,
                            const QJsonObject& data);
+  void startReturnToStart(quint64 sessionId, quint64 requestId,
+                          const QJsonObject& data);
   void stopAutoCorrection(const QString& reason, bool notify);
   void setAutoCorrectionPaused(bool paused);
   void publishCorrectionStatus();
@@ -232,6 +234,7 @@ class RobotPeripheralHostService final : public QObject {
   bool correctionStartPending_ = false;
   bool correctionActive_ = false;
   bool correctionPaused_ = false;
+  bool correctionReturnMode_ = false;
 };
 
 }  // namespace pa1664::remote

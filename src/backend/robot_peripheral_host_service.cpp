@@ -867,20 +867,37 @@ void RobotPeripheralHostService::startSensorThreads() {
     connect(correction_, &crawling::LaserCorrectionController::statusChanged,
             this, [this](const crawling::LaserCorrectionStatus& status) {
               lastCorrectionStatus_ = status;
-              if (!status.active && correctionActive_) {
+              if (!status.active && (correctionActive_ ||
+                                     correctionStartPending_)) {
+                const bool wasReturn =
+                    correctionReturnMode_ || status.returnToStart;
                 correctionActive_ = false;
+                correctionReturnMode_ = false;
+                correctionStartPending_ = false;
                 correctionPaused_ = false;
                 if (sensor_) {
                   QMetaObject::invokeMethod(
                       sensor_, "restoreOriginalPreview", Qt::QueuedConnection);
                 }
-                emit eventReady(
-                    ownerSessionId_,
-                    QStringLiteral("robot.autoCorrection.stopped"),
-                    QJsonObject{{QStringLiteral("reason"),
-                                 status.reason.isEmpty()
-                                     ? QStringLiteral("controller_stopped")
-                                     : status.reason}});
+                if (wasReturn) {
+                  emit eventReady(
+                      ownerSessionId_,
+                      QStringLiteral("robot.returnToStart.finished"),
+                      QJsonObject{
+                          {QStringLiteral("completed"), status.returnCompleted},
+                          {QStringLiteral("reason"),
+                           status.reason.isEmpty()
+                               ? QStringLiteral("已返回纠偏起点")
+                               : status.reason}});
+                } else {
+                  emit eventReady(
+                      ownerSessionId_,
+                      QStringLiteral("robot.autoCorrection.stopped"),
+                      QJsonObject{{QStringLiteral("reason"),
+                                   status.reason.isEmpty()
+                                       ? QStringLiteral("controller_stopped")
+                                       : status.reason}});
+                }
               }
               publishCorrectionStatus();
             }, Qt::QueuedConnection);
@@ -1774,6 +1791,21 @@ void RobotPeripheralHostService::handleCorrectionRequest(
     startAutoCorrection(sessionId, requestId, data);
     return;
   }
+  if (operation == QStringLiteral("robot.autoCorrection.returnStart")) {
+    startReturnToStart(sessionId, requestId, data);
+    return;
+  }
+  if (operation == QStringLiteral("robot.autoCorrection.returnStop")) {
+    const bool wasRunning = correctionActive_ || correctionStartPending_;
+    const bool wasReturn = correctionReturnMode_;
+    if (wasReturn || wasRunning)
+      stopAutoCorrection(wasReturn ? QStringLiteral("operator_return_stop")
+                                   : QStringLiteral("operator_stop"),
+                         true);
+    respond(sessionId, requestId, true,
+            QJsonObject{{QStringLiteral("wasRunning"), wasRunning}});
+    return;
+  }
   if (operation == QStringLiteral("robot.autoCorrection.stop")) {
     const bool wasRunning = correctionActive_ || correctionStartPending_;
     stopAutoCorrection(QStringLiteral("operator_stop"), true);
@@ -1873,6 +1905,7 @@ void RobotPeripheralHostService::startAutoCorrection(
   correctionStartPending_ = true;
   correctionActive_ = false;
   correctionPaused_ = false;
+  correctionReturnMode_ = false;
   lastCorrectionStatus_ = crawling::LaserCorrectionStatus();
   lastCorrectionStatus_.active = false;
   lastCorrectionStatus_.paused = false;
@@ -1901,7 +1934,108 @@ void RobotPeripheralHostService::startAutoCorrection(
   appendLog(QStringLiteral("收到远程自动纠偏启动请求，正在准备激光轮廓流"));
 }
 
+void RobotPeripheralHostService::startReturnToStart(
+    quint64 sessionId, quint64 requestId, const QJsonObject& data) {
+  if (!correction_ || !correctionThread_ ||
+      !correctionThread_->isRunning()) {
+    respond(sessionId, requestId, false, {},
+            QStringLiteral("correction_service_unavailable"),
+            QStringLiteral("自动纠偏后台线程尚未就绪"));
+    return;
+  }
+  if (correctionActive_ || correctionStartPending_) {
+    respond(sessionId, requestId, false, {},
+            QStringLiteral("correction_busy"),
+            QStringLiteral("自动纠偏或一键返回正在运行"));
+    return;
+  }
+  if (!driveConnected_ || !drive_ || !drive_->isDriveConnected()) {
+    respond(sessionId, requestId, false, {},
+            QStringLiteral("drive_not_connected"),
+            QStringLiteral("底盘尚未连接，不能一键返回纠偏起点"));
+    return;
+  }
+  if (lastTelemetry_.state != crawling::DriveState::Enabled) {
+    respond(sessionId, requestId, false, {},
+            QStringLiteral("drive_not_enabled"),
+            QStringLiteral("底盘尚未使能，不能一键返回纠偏起点"));
+    return;
+  }
+
+  const QJsonObject settingsJson =
+      data.contains(QStringLiteral("settings"))
+          ? data.value(QStringLiteral("settings")).toObject()
+          : data;
+  crawling::LaserCorrectionSettings requested;
+  QString error;
+  if (!laserCorrectionSettingsFromJson(settingsJson, &requested, &error)) {
+    respond(sessionId, requestId, false, {},
+            QStringLiteral("invalid_settings"), error);
+    return;
+  }
+  double speedMps = data.value(QStringLiteral("speedMps")).toDouble(0.0);
+  const double distanceM =
+      data.value(QStringLiteral("distanceM")).toDouble(0.0);
+  if (!std::isfinite(speedMps) || speedMps <= 0.0 ||
+      !std::isfinite(distanceM) || distanceM <= 0.0) {
+    respond(sessionId, requestId, false, {},
+            QStringLiteral("invalid_settings"),
+            QStringLiteral("一键返回速度或目标距离无效"));
+    return;
+  }
+  requested.wheelRadiusM = settings_.wheelRadiusM;
+  requested.trackWidthM = settings_.trackWidthM;
+  requested.minimumInnerWheelRatio =
+      qBound(0.0, requested.minimumInnerWheelRatio,
+             settings_.minimumInnerWheelRatio);
+  const double hostSpeedLimit =
+      std::min(settings_.maximumLinearSpeedMps,
+               settings_.maximumWheelSpeedMps);
+  if (!std::isfinite(hostSpeedLimit) || hostSpeedLimit <= 0.0) {
+    respond(sessionId, requestId, false, {},
+            QStringLiteral("invalid_host_limits"),
+            QStringLiteral("主机速度限制无效，拒绝一键返回"));
+    return;
+  }
+  speedMps = qBound(0.001, speedMps, hostSpeedLimit * 0.8);
+  requested.targetSpeedMps = speedMps;
+
+  correctionStartPending_ = false;
+  correctionActive_ = true;
+  correctionReturnMode_ = true;
+  correctionPaused_ = false;
+  lastCorrectionStatus_ = crawling::LaserCorrectionStatus();
+  lastCorrectionStatus_.active = true;
+  lastCorrectionStatus_.returnToStart = true;
+  lastCorrectionStatus_.returnTargetM = distanceM;
+  lastCorrectionStatus_.phase = QStringLiteral("返回纠偏起点");
+  lastCorrectionStatus_.reason = QStringLiteral("正在启动一键返回纠偏起点");
+  QMetaObject::invokeMethod(
+      correction_, "setSettings", Qt::QueuedConnection,
+      Q_ARG(crawling::LaserCorrectionSettings, requested));
+  QMetaObject::invokeMethod(correction_, "setPaused", Qt::QueuedConnection,
+                            Q_ARG(bool, false));
+  QMetaObject::invokeMethod(
+      correction_, "startReturnToStart", Qt::QueuedConnection,
+      Q_ARG(double, speedMps), Q_ARG(double, distanceM));
+  emit eventReady(
+      sessionId, QStringLiteral("robot.returnToStart.started"),
+      QJsonObject{{QStringLiteral("speedMps"), speedMps},
+                  {QStringLiteral("distanceM"), distanceM}});
+  respond(sessionId, requestId, true,
+          QJsonObject{{QStringLiteral("state"), QStringLiteral("running")},
+                      {QStringLiteral("speedMps"), speedMps},
+                      {QStringLiteral("distanceM"), distanceM}});
+  appendLog(QStringLiteral("收到一键返回纠偏起点请求：后退 %1 mm，速度 %2 mm/s")
+                .arg(distanceM * 1000.0, 0, 'f', 1)
+                .arg(speedMps * 1000.0, 0, 'f', 1));
+}
+
 QString correctionStopDisplayReason(const QString& reason) {
+  if (reason == QStringLiteral("operator_return_stop"))
+    return QStringLiteral("操作员中止一键返回");
+  if (reason == QStringLiteral("return_complete"))
+    return QStringLiteral("已返回纠偏起点");
   if (reason == QStringLiteral("operator_stop"))
     return QStringLiteral("操作员停止自动纠偏");
   if (reason == QStringLiteral("control_connection_closed"))
@@ -1924,6 +2058,7 @@ void RobotPeripheralHostService::stopAutoCorrection(const QString& reason,
   const quint64 owner = ownerSessionId_;
   const bool wasPending = correctionStartPending_;
   const bool wasActive = correctionActive_;
+  const bool wasReturn = correctionReturnMode_;
   // 留痕：这条是唯一能区分"谁停的纠偏"的记录，controller 侧的
   // setEnabled(false) 只会写死文案。
   crawling::AppLogger::write(
@@ -1940,6 +2075,7 @@ void RobotPeripheralHostService::stopAutoCorrection(const QString& reason,
   correctionStartPending_ = false;
   correctionActive_ = false;
   correctionPaused_ = false;
+  correctionReturnMode_ = false;
   if (correction_ && correctionThread_ && correctionThread_->isRunning()) {
     QMetaObject::invokeMethod(correction_, "setPaused", Qt::QueuedConnection,
                               Q_ARG(bool, false));
@@ -1952,12 +2088,20 @@ void RobotPeripheralHostService::stopAutoCorrection(const QString& reason,
   }
   lastCorrectionStatus_.active = false;
   lastCorrectionStatus_.paused = false;
+  lastCorrectionStatus_.returnToStart = wasReturn;
+  lastCorrectionStatus_.returnCompleted = false;
   lastCorrectionStatus_.phase = QStringLiteral("stopped");
   lastCorrectionStatus_.reason = displayReason;
   publishCorrectionStatus();
   if (notify && owner != 0 && (wasPending || wasActive)) {
-    emit eventReady(owner, QStringLiteral("robot.autoCorrection.stopped"),
-                    QJsonObject{{QStringLiteral("reason"), reason}});
+    if (wasReturn) {
+      emit eventReady(owner, QStringLiteral("robot.returnToStart.finished"),
+                      QJsonObject{{QStringLiteral("completed"), false},
+                                  {QStringLiteral("reason"), displayReason}});
+    } else {
+      emit eventReady(owner, QStringLiteral("robot.autoCorrection.stopped"),
+                      QJsonObject{{QStringLiteral("reason"), reason}});
+    }
   }
 }
 
