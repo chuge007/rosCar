@@ -235,6 +235,9 @@ class RobotPeripheralHostService final : public QObject {
   bool correctionActive_ = false;
   bool correctionPaused_ = false;
   bool correctionReturnMode_ = false;
+  // 只有收到本次已使能会话的首条 active 状态后才置真：控制器在未使能时
+  // 也会持续处理预览轮廓并发出 active=false 状态，不能用它判定“已停止”。
+  bool correctionControllerRunning_ = false;
 };
 
 }  // namespace pa1664::remote

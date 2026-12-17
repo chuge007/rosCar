@@ -541,6 +541,7 @@ void RobotPeripheralHostService::startSensorThreads() {
             this, [this](bool ready) {
               if (!correctionStartPending_) return;
               correctionStartPending_ = false;
+              correctionControllerRunning_ = false;
               if (!ready || ownerSessionId_ == 0 || !correction_) {
                 correctionActive_ = false;
                 correctionPaused_ = false;
@@ -866,39 +867,62 @@ void RobotPeripheralHostService::startSensorThreads() {
             }, Qt::QueuedConnection);
     connect(correction_, &crawling::LaserCorrectionController::statusChanged,
             this, [this](const crawling::LaserCorrectionStatus& status) {
-              lastCorrectionStatus_ = status;
-              if (!status.active && (correctionActive_ ||
-                                     correctionStartPending_)) {
-                const bool wasReturn =
-                    correctionReturnMode_ || status.returnToStart;
-                correctionActive_ = false;
-                correctionReturnMode_ = false;
-                correctionStartPending_ = false;
-                correctionPaused_ = false;
-                if (sensor_) {
-                  QMetaObject::invokeMethod(
-                      sensor_, "restoreOriginalPreview", Qt::QueuedConnection);
+              // 未使能/准备阶段控制器仍会处理实时预览轮廓，并以约 30 Hz
+              // 发出 active=false 的观测状态（reason 为“激光断口有效，自动
+              // 纠偏未启动”等）。那不是“纠偏被停止”：准备阶段不能让它
+              // 覆盖 preparing 状态，刚 setEnabled(true) 尚未收到本会话首条
+              // active 状态之前也不能用它取消启动或恢复预览。
+              if (!status.active) {
+                if (correctionStartPending_) return;
+                if (correctionActive_) {
+                  if (!correctionControllerRunning_) return;
+                  const bool wasReturn =
+                      correctionReturnMode_ || status.returnToStart;
+                  correctionActive_ = false;
+                  correctionReturnMode_ = false;
+                  correctionStartPending_ = false;
+                  correctionPaused_ = false;
+                  correctionControllerRunning_ = false;
+                  lastCorrectionStatus_ = status;
+                  if (sensor_) {
+                    QMetaObject::invokeMethod(
+                        sensor_, "restoreOriginalPreview",
+                        Qt::QueuedConnection);
+                  }
+                  if (wasReturn) {
+                    emit eventReady(
+                        ownerSessionId_,
+                        QStringLiteral("robot.returnToStart.finished"),
+                        QJsonObject{
+                            {QStringLiteral("completed"),
+                             status.returnCompleted},
+                            {QStringLiteral("reason"),
+                             status.reason.isEmpty()
+                                 ? QStringLiteral("已返回纠偏起点")
+                                 : status.reason}});
+                  } else {
+                    emit eventReady(
+                        ownerSessionId_,
+                        QStringLiteral("robot.autoCorrection.stopped"),
+                        QJsonObject{{QStringLiteral("reason"),
+                                     status.reason.isEmpty()
+                                         ? QStringLiteral("controller_stopped")
+                                         : status.reason}});
+                  }
+                  publishCorrectionStatus();
+                  return;
                 }
-                if (wasReturn) {
-                  emit eventReady(
-                      ownerSessionId_,
-                      QStringLiteral("robot.returnToStart.finished"),
-                      QJsonObject{
-                          {QStringLiteral("completed"), status.returnCompleted},
-                          {QStringLiteral("reason"),
-                           status.reason.isEmpty()
-                               ? QStringLiteral("已返回纠偏起点")
-                               : status.reason}});
-                } else {
-                  emit eventReady(
-                      ownerSessionId_,
-                      QStringLiteral("robot.autoCorrection.stopped"),
-                      QJsonObject{{QStringLiteral("reason"),
-                                   status.reason.isEmpty()
-                                       ? QStringLiteral("controller_stopped")
-                                       : status.reason}});
-                }
+                // 空闲预览：保持原有状态刷新（操作端显示“焊道有效，自动
+                // 纠偏未启动”等观测状态），不改动任何启动/运行标志。
+                lastCorrectionStatus_ = status;
+                publishCorrectionStatus();
+                return;
               }
+              // active 状态只接受本次已进入启动/运行流程后的回报，丢弃旧
+              // 会话残留的 active，避免把上一次运行误当成本次启动成功。
+              if (!correctionActive_ || correctionStartPending_) return;
+              correctionControllerRunning_ = true;
+              lastCorrectionStatus_ = status;
               publishCorrectionStatus();
             }, Qt::QueuedConnection);
     connect(correction_, &crawling::LaserCorrectionController::logMessage, this,
@@ -1906,6 +1930,7 @@ void RobotPeripheralHostService::startAutoCorrection(
   correctionActive_ = false;
   correctionPaused_ = false;
   correctionReturnMode_ = false;
+  correctionControllerRunning_ = false;
   lastCorrectionStatus_ = crawling::LaserCorrectionStatus();
   lastCorrectionStatus_.active = false;
   lastCorrectionStatus_.paused = false;
@@ -1917,8 +1942,10 @@ void RobotPeripheralHostService::startAutoCorrection(
       Q_ARG(crawling::LaserCorrectionSettings, requested));
   QMetaObject::invokeMethod(correction_, "setPaused", Qt::QueuedConnection,
                             Q_ARG(bool, false));
-  QMetaObject::invokeMethod(correction_, "setEnabled", Qt::QueuedConnection,
-                            Q_ARG(bool, false));
+  // 不在这里 setEnabled(false)：控制器 stop() 会无条件发一条 inactive 的
+  // statusChanged，而本服务正处在 correctionStartPending_ 准备态，会把那条
+  // 复位信号误判成“纠偏控制器已停止”，清掉 pending 后启动流程永远走不到
+  // profile_ready。真正开始时会执行 setEnabled(true)，其内部已重置会话状态。
   QMetaObject::invokeMethod(sensor_, "prepareCorrectionProfile",
                             Qt::QueuedConnection);
   emit eventReady(
@@ -2004,6 +2031,7 @@ void RobotPeripheralHostService::startReturnToStart(
   correctionActive_ = true;
   correctionReturnMode_ = true;
   correctionPaused_ = false;
+  correctionControllerRunning_ = false;
   lastCorrectionStatus_ = crawling::LaserCorrectionStatus();
   lastCorrectionStatus_.active = true;
   lastCorrectionStatus_.returnToStart = true;
@@ -2055,6 +2083,11 @@ QString correctionStopDisplayReason(const QString& reason) {
 
 void RobotPeripheralHostService::stopAutoCorrection(const QString& reason,
                                                      bool notify) {
+  // 空闲时（既无运行中的纠偏也无准备态）后台联动仍会周期性触发
+  // safetyStop，例如手动运动 200 ms 租约残留到期。此时不能走停止流程：
+  // 否则会伪造“手动运动租约到期，自动纠偏已停止”日志、把状态改写成
+  // stopped 并让操作端误以为纠偏被中断。
+  if (!correctionActive_ && !correctionStartPending_) return;
   const quint64 owner = ownerSessionId_;
   const bool wasPending = correctionStartPending_;
   const bool wasActive = correctionActive_;
@@ -2076,6 +2109,7 @@ void RobotPeripheralHostService::stopAutoCorrection(const QString& reason,
   correctionActive_ = false;
   correctionPaused_ = false;
   correctionReturnMode_ = false;
+  correctionControllerRunning_ = false;
   if (correction_ && correctionThread_ && correctionThread_->isRunning()) {
     QMetaObject::invokeMethod(correction_, "setPaused", Qt::QueuedConnection,
                               Q_ARG(bool, false));
