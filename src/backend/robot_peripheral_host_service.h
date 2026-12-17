@@ -192,6 +192,7 @@ class RobotPeripheralHostService final : public QObject {
   crawling::DriveTelemetry lastTelemetry_;
   crawling::LaserCorrectionStatus lastCorrectionStatus_;
   QHash<int, double> clampPositions_;
+  QHash<int, bool> clampMotorConnected_;
   QStringList laserDevices_;
   QStringList usbDevices_;
   QString clampStatus_;

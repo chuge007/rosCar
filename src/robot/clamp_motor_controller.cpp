@@ -114,6 +114,7 @@ void ClampMotorController::setSettings(const DriveSettings& settings) {
     closePorts();
     if (hadPorts) {
       connectionEnabled_ = false;
+      resetMotorConnectionStates();
       emit connectionChanged(false, QStringLiteral("前架配置已更改，原连接已关闭"));
     }
   }
@@ -159,6 +160,30 @@ void ClampMotorController::closePorts() {
   ++zdtSession_;
 }
 
+bool ClampMotorController::isMotorCommandAllowed(int axis, int index) const {
+  if (!connectionEnabled_) return false;
+  const auto it = motorConnectionState_.constFind(slot(axis, index));
+  return it == motorConnectionState_.constEnd() || it.value();
+}
+
+void ClampMotorController::setMotorConnectionState(int axis, int index,
+                                                   bool connected) {
+  const int key = slot(axis, index);
+  const auto it = motorConnectionState_.constFind(key);
+  if (it != motorConnectionState_.constEnd() && it.value() == connected) return;
+  motorConnectionState_.insert(key, connected);
+  emit motorConnectionChanged(axis, index, connected);
+}
+
+void ClampMotorController::resetMotorConnectionStates() {
+  const QHash<int, bool> previous = motorConnectionState_;
+  motorConnectionState_.clear();
+  for (auto it = previous.constBegin(); it != previous.constEnd(); ++it) {
+    if (it.value())
+      emit motorConnectionChanged(it.key() / 1000, it.key() % 1000, false);
+  }
+}
+
 void ClampMotorController::connectDevice() {
   if (QThread::currentThread() != thread()) {
     QMetaObject::invokeMethod(this, [this] { connectDevice(); },
@@ -170,11 +195,13 @@ void ClampMotorController::connectDevice() {
     stop();
     closePorts();
     connectionEnabled_ = false;
+    resetMotorConnectionStates();
     emit statusChanged(error);
     emit connectionChanged(false, error);
     return;
   }
   connectionEnabled_ = true;
+  resetMotorConnectionStates();
   zdtEnabledMotors_.clear();
   zdtEnablePending_.clear();
   zdtProbePending_.clear();
@@ -186,7 +213,7 @@ void ClampMotorController::connectDevice() {
   pendingSpeedTickets_.clear();
   ++zdtSession_;
   int configured = 0;
-  bool success = true;
+  int failedCount = 0;
   QStringList failedMotors;
   for (int axisIndex = 0; axisIndex < settings_.clampMotors.size(); ++axisIndex) {
     const auto& axis = settings_.clampMotors[axisIndex];
@@ -213,7 +240,8 @@ void ClampMotorController::connectDevice() {
       if (!ensureOpen(motor, &openError)) {
         AppLogger::error(QStringLiteral("CLAMP.CONNECTION"),
             QStringLiteral("event=open_failed %1").arg(context));
-        success = false;
+        ++failedCount;
+        setMotorConnectionState(axisIndex, motorIndex, false);
         const QString detail = motorLabel + QStringLiteral("：") +
             (openError.isEmpty() ? QStringLiteral("端口打开失败") : openError);
         failedMotors.append(detail);
@@ -232,16 +260,19 @@ void ClampMotorController::connectDevice() {
           if (!sendMotorCommand(motor, 0, axisIndex, motorIndex)) {
             AppLogger::error(QStringLiteral("CLAMP.CONNECTION"),
                 QStringLiteral("event=stop_and_brake_lock_failed %1").arg(context));
-            success = false;
+            ++failedCount;
+            setMotorConnectionState(axisIndex, motorIndex, false);
             const QString detail = label + QStringLiteral("：接口已打开，但停止/抱闸锁定失败");
             failedMotors.append(detail);
             emit statusChanged(detail);
             continue;
           }
+          setMotorConnectionState(axisIndex, motorIndex, true);
           emit statusChanged(label + QStringLiteral("：接口已打开，已发送抱闸锁定指令，等待电机反馈"));
           continue;
         }
         if (motor.communicationMode != ClampCommunicationMode::ZdtCan) {
+          setMotorConnectionState(axisIndex, motorIndex, true);
           emit statusChanged(label + QStringLiteral("：接口已打开，尚无电机应答验证"));
           continue;
         }
@@ -254,15 +285,19 @@ void ClampMotorController::connectDevice() {
           const QString detail = label + QStringLiteral("：接口已打开，但电机探测帧写入失败");
           failedMotors.append(detail);
           emit statusChanged(detail);
-          success = false;
+          ++failedCount;
+          setMotorConnectionState(axisIndex, motorIndex, false);
           continue;
         }
         zdtProbePending_.insert(key);
+        // 探测应答前先按不可用处理，避免把无应答的电机当成可手动控制。
+        setMotorConnectionState(axisIndex, motorIndex, false);
         emit statusChanged(label + QStringLiteral("：接口已打开；TX 扩展帧 ID=0x%1 DATA=36 6B，等待电机应答")
             .arg(static_cast<qulonglong>(frames[0].id), 0, 16));
         const quint64 session = zdtSession_;
-        QTimer::singleShot(700, this, [this, key, label, session] {
+        QTimer::singleShot(700, this, [this, key, label, session, axisIndex, motorIndex] {
           if (session != zdtSession_ || !zdtProbePending_.remove(key)) return;
+          setMotorConnectionState(axisIndex, motorIndex, false);
           AppLogger::warning(QStringLiteral("CLAMP.ZDT"),
               QStringLiteral("event=probe_timeout motor=%1").arg(label));
           emit statusChanged(label + QStringLiteral("：电机探测超时；检查供电、CAN 接线/速率、地址和 0x6B 校验"));
@@ -270,7 +305,10 @@ void ClampMotorController::connectDevice() {
       }
     }
   }
-  if (!success) {
+  if (configured == 0) {
+    connectionEnabled_ = false;
+    emit connectionChanged(false, QStringLiteral("前架电机未配置通信端口"));
+  } else if (failedCount >= configured) {
     stop();
     closePorts();
     connectionEnabled_ = false;
@@ -280,10 +318,13 @@ void ClampMotorController::connectDevice() {
               .arg(failedMotors.size()).arg(failedMotors.join(QStringLiteral("；")));
     emit connectionChanged(false, detail);
   } else {
-    connectionEnabled_ = configured > 0;
-    emit connectionChanged(configured > 0,
-        configured > 0 ? QStringLiteral("前架通信端口已连接（%1 台电机，尚未确认电机应答）").arg(configured)
-                       : QStringLiteral("前架电机未配置通信端口"));
+    connectionEnabled_ = true;
+    const QString detail = failedMotors.isEmpty()
+        ? QStringLiteral("前架通信端口已连接（%1 台电机，尚未确认电机应答）").arg(configured)
+        : QStringLiteral("前架部分电机已连接（可用 %1/%2 台）：%3")
+              .arg(configured - failedCount).arg(configured)
+              .arg(failedMotors.join(QStringLiteral("；")));
+    emit connectionChanged(true, detail);
   }
 }
 
@@ -296,6 +337,7 @@ void ClampMotorController::disconnectDevice() {
   stop();
   closePorts();
   connectionEnabled_ = false;
+  resetMotorConnectionStates();
   AppLogger::write(QStringLiteral("CLAMP.CONNECTION"),
                    QStringLiteral("event=disconnect"));
   emit connectionChanged(false, QStringLiteral("前架电机已断开"));
@@ -465,12 +507,15 @@ void ClampMotorController::onCanFrame(const QString& port, std::uint32_t id,
             ? value / 10.0 : value * 360.0 / 65536.0;
         if (quint8(data[1]) == 0x01) degrees = -degrees;
         handlePosition(axis, index, degrees);
-        if (zdtProbePending_.remove(key))
+        if (zdtProbePending_.remove(key)) {
+          setMotorConnectionState(axis, index, true);
           emit statusChanged(label + QStringLiteral("：RX ID=0x%1 DATA=%2；电机通信正常（不代表已使能）")
               .arg(static_cast<qulonglong>(id), 0, 16)
               .arg(QString::fromLatin1(data.toHex(' ').toUpper())));
+        }
       } else if (command == 0x36 && data.size() == 3 &&
                  zdtProbePending_.remove(key)) {
+        setMotorConnectionState(axis, index, true);
         emit statusChanged(label + QStringLiteral("：电机响应位置查询，但返回错误 36 %1")
             .arg(result, 2, 16, QLatin1Char('0')));
       } else if (command == 0xF3 && data.size() == 3 &&
@@ -560,6 +605,7 @@ bool ClampMotorController::ensureOpen(const ClampMotorSettings& motor,
         connectionEnabled_ = false;
         // Attempt a stop on every initialized channel before inhibiting this adapter.
         stop();
+        resetMotorConnectionStates();
         emit statusChanged(error);
         emit connectionChanged(false, error + QStringLiteral("；请检查后重新连接"));
       });
@@ -588,6 +634,7 @@ bool ClampMotorController::ensureOpen(const ClampMotorSettings& motor,
           });
       connect(adapter, &CandleCanAdapter::faulted, this, [this](const QString& error) {
         connectionEnabled_ = false;
+        resetMotorConnectionStates();
         emit statusChanged(error);
         emit connectionChanged(false, error + QStringLiteral("；请检查后重新连接"));
       });
@@ -1047,7 +1094,8 @@ void ClampMotorController::setMotorSpeed(int axis, int index, int percent) {
   const int key = slot(axis, index);
   moveTargets_.remove(key);
   moveDeadlines_.remove(key);
-  if ((motor.upperLimitEnabled || motor.lowerLimitEnabled) && connectionEnabled_) {
+  if ((motor.upperLimitEnabled || motor.lowerLimitEnabled) &&
+      isMotorCommandAllowed(axis, index)) {
     if (!supportsPosition(motor)) {
       emit statusChanged(QStringLiteral("%1：该协议不支持位置读取，限位无法生效").arg(context));
     } else if (!positions_.contains(key)) {
@@ -1103,11 +1151,12 @@ void ClampMotorController::setMotorSpeed(int axis, int index, int percent) {
   AppLogger::write(QStringLiteral("CLAMP.MOTOR"),
       QStringLiteral("event=slider_change %1 slider_percent=%2")
           .arg(context).arg(percent));
-  if (!connectionEnabled_) {
+  if (!isMotorCommandAllowed(axis, index)) {
     AppLogger::warning(QStringLiteral("CLAMP.MOTOR"),
         QStringLiteral("event=command_rejected %1 reason=not_connected")
             .arg(context));
-    emit statusChanged(QStringLiteral("请先连接前架电机"));
+    emit statusChanged(QStringLiteral("前架 %1%2 未连接，请检查该电机后重新连接")
+        .arg(axisName(axis)).arg(index + 1));
     return;
   }
   const QString error = settings_.clampValidationError();
@@ -1336,12 +1385,13 @@ void ClampMotorController::requestPosition(int axis, int index) {
   if (axis < 0 || axis >= 3 || index < 0 || index >= settings_.clampMotors[axis].size())
     return;
   const auto& motor = settings_.clampMotors[axis][index];
-  if (!connectionEnabled_) {
+  if (!isMotorCommandAllowed(axis, index)) {
     // 未连接时以前是静默 return：上位机只看到“没有位置反馈”。
     AppLogger::warning(QStringLiteral("CLAMP.POSITION"),
         QStringLiteral("event=read_position_rejected %1 reason=not_connected")
             .arg(motorContext(motor, axis, index)));
-    emit statusChanged(QStringLiteral("请先连接前架电机（读位置需要先连接）"));
+    emit statusChanged(QStringLiteral("前架 %1%2 未连接，无法读取位置")
+        .arg(axisName(axis)).arg(index + 1));
     return;
   }
   if (!ensureOpen(motor)) {
@@ -1500,11 +1550,12 @@ void ClampMotorController::moveToPosition(int axis, int index, double targetDegr
     return;
   const auto& motor = settings_.clampMotors[axis][index];
   const QString context = motorContext(motor, axis, index);
-  if (!connectionEnabled_) {
+  if (!isMotorCommandAllowed(axis, index)) {
     AppLogger::warning(QStringLiteral("CLAMP.POSITION"),
         QStringLiteral("event=move_to_position_rejected %1 reason=not_connected")
             .arg(context));
-    emit statusChanged(QStringLiteral("请先连接前架电机"));
+    emit statusChanged(QStringLiteral("前架 %1%2 未连接，无法移动到目标位置")
+        .arg(axisName(axis)).arg(index + 1));
     return;
   }
   if (!supportsPosition(motor)) {
@@ -1564,9 +1615,10 @@ void ClampMotorController::moveToPosition(int axis, int index, double targetDegr
 }
 
 void ClampMotorController::sendPositionCommand(int axis, int index, double targetDegrees) {
-  if (!connectionEnabled_ || axis < 0 || axis >= 3 || index < 0 ||
+  if (axis < 0 || axis >= 3 || index < 0 ||
       index >= settings_.clampMotors[axis].size())
     return;
+  if (!isMotorCommandAllowed(axis, index)) return;
   const auto& motor = settings_.clampMotors[axis][index];
   const QString context = motorContext(motor, axis, index);
   bool sent = false;

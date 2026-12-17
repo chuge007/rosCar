@@ -56,6 +56,7 @@ class ClampMotorController final : public QObject {
   void settingsChanged();
   void controlsResetRequested();
   void connectionChanged(bool connected, const QString& message);
+  void motorConnectionChanged(int axis, int index, bool connected);
   void statusChanged(const QString& message);
   void positionReceived(int axis, int index, double degrees);
   void limitReached(int axis, int index, bool upper);
@@ -88,6 +89,10 @@ class ClampMotorController final : public QObject {
   void logSpeedStatus(const QString& key, const QString& message);
   void closePorts();
   static int slot(int axis, int index) { return axis * 1000 + index; }
+  bool isMotorCommandAllowed(int axis, int index) const;
+  void setMotorConnectionState(int axis, int index, bool connected);
+  void resetMotorConnectionStates();
+  QHash<int, bool> motorConnectionState_;
   int limitBlockedDirection(const ClampMotorSettings& motor, int axis, int index,
                             int percent) const;
   void handlePosition(int axis, int index, double degrees);

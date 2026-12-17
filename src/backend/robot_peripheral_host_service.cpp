@@ -318,6 +318,18 @@ QJsonObject RobotPeripheralHostService::snapshot() const {
               boolArray(usbConnected_, crawling::kUsbCameraChannelCount));
   data.insert(QStringLiteral("clampConnected"), clampConnected_);
   data.insert(QStringLiteral("clampStatus"), clampStatus_);
+  QJsonArray clampMotorConnected;
+  for (int axis = 0; axis < 3; ++axis) {
+    for (int index = 0; index < settings_.clampMotors[axis].size(); ++index) {
+      const int key = axis * 1000 + index;
+      clampMotorConnected.append(
+          QJsonObject{{QStringLiteral("axis"), axis},
+                      {QStringLiteral("index"), index},
+                      {QStringLiteral("connected"),
+                       clampMotorConnected_.value(key, false)}});
+    }
+  }
+  data.insert(QStringLiteral("clampMotorConnected"), clampMotorConnected);
   data.insert(QStringLiteral("clampPositions"),
               clampPositionsToJson(clampPositions_));
   data.insert(QStringLiteral("laserDevices"),
@@ -661,6 +673,16 @@ void RobotPeripheralHostService::startSensorThreads() {
                   QJsonObject{{QStringLiteral("connected"), connected},
                               {QStringLiteral("message"), message}});
               appendLog(message);
+            }, Qt::QueuedConnection);
+    connect(clamp_, &crawling::ClampMotorController::motorConnectionChanged, this,
+            [this](int axis, int index, bool connected) {
+              clampMotorConnected_.insert(axis * 1000 + index, connected);
+              emit eventReady(
+                  ownerSessionId_,
+                  QStringLiteral("robot.clamp.motorConnection"),
+                  QJsonObject{{QStringLiteral("axis"), axis},
+                              {QStringLiteral("index"), index},
+                              {QStringLiteral("connected"), connected}});
             }, Qt::QueuedConnection);
     connect(clamp_, &crawling::ClampMotorController::statusChanged, this,
             [this](const QString& message) {

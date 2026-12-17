@@ -71,16 +71,20 @@ struct RemoteMotorTarget {
   int sign = 1;                      // 机械装反时设 -1
 };
 
+// 逐台电机的摇杆绑定：每台电机各自选通道与方向，不再按功能组写死。
+struct RemoteMotorChannelMapping {
+  int axis = 0;                      // 0=X 1=Y 2=Z
+  int index = 0;                     // 轴内 0 基索引（界面显示为 1 基）
+  QString channel;                   // 摇杆/旋钮通道 key；空表示未绑定
+  int sign = 1;                      // 机械装反时设 -1
+  bool bound() const { return !channel.trimmed().isEmpty(); }
+};
+
 struct RemoteSemanticMapping {
   RemoteAxisMapping linear;                   // drive.linear：底盘前后
   RemoteAxisMapping angular;                  // drive.angular：底盘转向
-  RemoteAxisMapping spacing;                  // probe.spacing：探头间距
-  RemoteAxisMapping lift;                     // probe.lift：探头升降
   RemoteAxisMapping driveSpeed;               // drive.speed：左右拨动增减底盘速度
-  RemoteAxisMapping laserProfileSwing;        // laserProfile.swing：激光轮廓仪摆动
-  RemoteMotorTarget spacingMotor;             // 间距电机（X2）
-  QVector<RemoteMotorTarget> liftMotors;      // 升降电机（Z1、Z2 同步）
-  RemoteMotorTarget laserProfileSwingMotor;   // 激光轮廓仪摆动电机（X1）
+  QVector<RemoteMotorChannelMapping> motorChannels; // 逐台电机的摇杆通道绑定
   QString interlockSwitch;                    // mode.interlock：三档开关 key
   QString interlockArmedBand = QStringLiteral("up");
   QString speedSwitch;                        // speed.preset：三档开关 key

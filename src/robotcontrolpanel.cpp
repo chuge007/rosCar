@@ -67,6 +67,7 @@
 #include <QResizeEvent>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace {
@@ -773,6 +774,20 @@ void RobotControlPanel::applyRemotePeripheralSnapshot(
         if (m_clampControls)
             m_clampControls->setRemoteConnected(connected);
     }
+    if (snapshot.contains(QStringLiteral("clampMotorConnected"))) {
+        if (m_clampControls) {
+            m_clampControls->clearMotorConnectedStates();
+            const QJsonArray motors =
+                snapshot.value(QStringLiteral("clampMotorConnected")).toArray();
+            for (const QJsonValue &value : motors) {
+                const QJsonObject motor = value.toObject();
+                m_clampControls->setMotorConnectedState(
+                    motor.value(QStringLiteral("axis")).toInt(-1),
+                    motor.value(QStringLiteral("index")).toInt(-1),
+                    motor.value(QStringLiteral("connected")).toBool(false));
+            }
+        }
+    }
     const QJsonArray clampPositions =
         snapshot.value(QStringLiteral("clampPositions")).toArray();
     for (const QJsonValue &value : clampPositions) {
@@ -1182,6 +1197,14 @@ void RobotControlPanel::onRemoteEventReceived(const QString &eventName,
                               data.value(QStringLiteral("message")).toString());
         if (m_clampControls)
             m_clampControls->setRemoteConnected(connected);
+        return;
+    }
+    if (eventName == QStringLiteral("robot.clamp.motorConnection")) {
+        if (m_clampControls)
+            m_clampControls->setMotorConnectedState(
+                data.value(QStringLiteral("axis")).toInt(-1),
+                data.value(QStringLiteral("index")).toInt(-1),
+                data.value(QStringLiteral("connected")).toBool(false));
         return;
     }
     if (eventName == QStringLiteral("robot.clamp.status")) {
@@ -2578,6 +2601,8 @@ QWidget *RobotControlPanel::buildConfigurationPage()
             m_clampSettings->setSettings(m_settings.clampMotors);
             for (int axis = 0; axis < 3; ++axis)
                 m_clampSettings->setSyncEnabled(axis, m_settings.clampMotorSyncEnabled[axis]);
+            pushRemoteMapperMotorLayout(m_settings);
+            rebuildRemoteMappingRows();
             m_clampControls->setEnabled(true);
         });
     }
@@ -3308,6 +3333,8 @@ void RobotControlPanel::saveSettings()
     m_settings = current;
     if (m_clampController)
         m_clampController->setSettings(m_settings);
+    pushRemoteMapperMotorLayout(m_settings);
+    rebuildRemoteMappingRows();
     m_clampControls->setEnabled(true);
     appendLog(QStringLiteral("小车配置已保存"));
 }
@@ -3494,6 +3521,8 @@ void RobotControlPanel::settingsToUi(const crawling::DriveSettings &settings)
     if (m_clampControls)
         m_clampControls->setRemoteSettings(settings.clampMotors,
                                            settings.clampMotorSyncEnabled);
+    pushRemoteMapperMotorLayout(settings);
+    rebuildRemoteMappingRows();
     m_wheelRadius->setValue(settings.wheelRadiusM * kMillimetersPerMeter);
     m_trackWidth->setValue(settings.trackWidthM * kMillimetersPerMeter);
     m_ratio->setValue(settings.motorOutputToWheelRatio);
@@ -3779,6 +3808,8 @@ bool RobotControlPanel::saveClampSettings()
         }
         m_clampControls->setRemoteSettings(m_settings.clampMotors,
                                            m_settings.clampMotorSyncEnabled);
+        pushRemoteMapperMotorLayout(m_settings);
+        rebuildRemoteMappingRows();
         m_clampControls->setEnabled(true);
         m_remoteSession->request(
             QStringLiteral("robot.clamp.settings.update"),
@@ -3801,6 +3832,8 @@ bool RobotControlPanel::saveClampSettings()
     m_settings.clampMotors = current.clampMotors;
     m_settings.clampMotorSyncEnabled = current.clampMotorSyncEnabled;
     if (m_clampController) m_clampController->setSettings(current);
+    pushRemoteMapperMotorLayout(m_settings);
+    rebuildRemoteMappingRows();
     m_clampControls->setEnabled(true);
     m_clampConfigState->setText(QStringLiteral("前架配置已保存"));
     appendLog(QStringLiteral("前架配置已保存"));
@@ -5314,6 +5347,21 @@ QString remoteInputSettingsFile()
 }
 } // namespace
 
+void RobotControlPanel::pushRemoteMapperMotorLayout(
+    const crawling::DriveSettings &settings)
+{
+    if (!m_remoteMapper) return;
+    std::array<QVector<int>, 3> motorIndices;
+    std::array<bool, 3> syncEnabled{false, false, false};
+    for (int axis = 0; axis < 3; ++axis) {
+        const int count = settings.clampMotors[axis].size();
+        for (int index = 0; index < count; ++index)
+            motorIndices[axis].append(index);
+        syncEnabled[axis] = settings.clampMotorSyncEnabled[axis];
+    }
+    m_remoteMapper->setMotorLayout(motorIndices, syncEnabled);
+}
+
 void RobotControlPanel::setupRemoteInput()
 {
     crawling::RemotePlatformRegistry::instance().reload();
@@ -5322,6 +5370,7 @@ void RobotControlPanel::setupRemoteInput()
     m_remoteMapper = new crawling::RemoteInputMapper(this);
     m_remoteMapper->setProfile(
         crawling::RemotePlatformRegistry::instance().profile(m_remotePlatformId));
+    pushRemoteMapperMotorLayout(m_settings);
 
     // 接管复选框只在“小车信息”对话框里创建：构造阶段 loadRemoteInputSettings()
     // 执行到这里时 mapper 尚未 new，setTakeoverEnabled 无法生效，导致必须点开该
@@ -5487,9 +5536,6 @@ const RemoteMappingRow kRemoteMappingRows[] = {
     {"drive.linear", "底盘前后（线速度）", 0},
     {"drive.angular", "底盘转向（角速度）", 0},
     {"drive.speed", "底盘速度增减", 0},
-    {"probe.spacing", "探头间距 X2", 0},
-    {"probe.lift", "探头升降 Z1+Z2", 0},
-    {"laserProfile.swing", "激光轮廓摆动 X1", 0},
     {"mode.interlock", "模式互锁（三档开关）", 1},
     {"speed.preset", "速度档（三档开关）", 1},
     {"action.enable", "底盘使能", 2},
@@ -5512,16 +5558,19 @@ int remoteMappingKind(const QString &semantic)
     return 2;
 }
 
+QString remoteAxisLetter(int axis)
+{
+    return axis == 0 ? QStringLiteral("X")
+                     : axis == 1 ? QStringLiteral("Y")
+                                 : QStringLiteral("Z");
+}
+
 QString remoteAxisKey(const crawling::RemoteSemanticMapping &mapping,
                       const QString &semantic)
 {
     if (semantic == QLatin1String("drive.linear")) return mapping.linear.channel;
     if (semantic == QLatin1String("drive.angular")) return mapping.angular.channel;
     if (semantic == QLatin1String("drive.speed")) return mapping.driveSpeed.channel;
-    if (semantic == QLatin1String("probe.spacing")) return mapping.spacing.channel;
-    if (semantic == QLatin1String("probe.lift")) return mapping.lift.channel;
-    if (semantic == QLatin1String("laserProfile.swing"))
-        return mapping.laserProfileSwing.channel;
     return QString();
 }
 
@@ -5531,10 +5580,6 @@ int remoteAxisSign(const crawling::RemoteSemanticMapping &mapping,
     if (semantic == QLatin1String("drive.linear")) return mapping.linear.sign;
     if (semantic == QLatin1String("drive.angular")) return mapping.angular.sign;
     if (semantic == QLatin1String("drive.speed")) return mapping.driveSpeed.sign;
-    if (semantic == QLatin1String("probe.spacing")) return mapping.spacing.sign;
-    if (semantic == QLatin1String("probe.lift")) return mapping.lift.sign;
-    if (semantic == QLatin1String("laserProfile.swing"))
-        return mapping.laserProfileSwing.sign;
     return 1;
 }
 
@@ -5545,10 +5590,6 @@ void setRemoteAxis(crawling::RemoteSemanticMapping *mapping,
     crawling::RemoteAxisMapping *target = &mapping->linear;
     if (semantic == QLatin1String("drive.angular")) target = &mapping->angular;
     else if (semantic == QLatin1String("drive.speed")) target = &mapping->driveSpeed;
-    else if (semantic == QLatin1String("probe.spacing")) target = &mapping->spacing;
-    else if (semantic == QLatin1String("probe.lift")) target = &mapping->lift;
-    else if (semantic == QLatin1String("laserProfile.swing"))
-        target = &mapping->laserProfileSwing;
     target->channel = key.trimmed();
     target->sign = sign < 0 ? -1 : 1;
 }
@@ -5626,60 +5667,14 @@ QWidget *RobotControlPanel::buildRemoteMappingEditor(QWidget *parent)
     auto *scroll = new QScrollArea(box);
     scroll->setWidgetResizable(true);
     scroll->setMinimumHeight(150);
-    scroll->setMaximumHeight(230);
+    scroll->setMaximumHeight(260);
     auto *body = new QWidget;
     auto *grid = new QGridLayout(body);
     grid->setContentsMargins(4, 4, 4, 4);
     grid->setHorizontalSpacing(8);
     grid->setVerticalSpacing(3);
-
-    const auto profile =
-        m_remoteMapper ? m_remoteMapper->profile()
-                       : crawling::RemotePlatformRegistry::instance().profile(
-                             m_remotePlatformId);
-
-    int row = 0;
-    for (const auto &def : kRemoteMappingRows) {
-        const QString semantic = QString::fromLatin1(def.semantic);
-        auto *label = new QLabel(QString::fromUtf8(def.label), body);
-        auto *combo = new QComboBox(body);
-        combo->setMinimumWidth(210);
-        combo->addItem(QStringLiteral("（不绑定）"), QString());
-        if (def.kind == 0) {
-            for (const auto &channel : profile.channels) {
-                if (channel.kind == crawling::RemoteChannelKind::Switch3) continue;
-                combo->addItem(QStringLiteral("%1 %2").arg(channel.key, channel.label),
-                               channel.key);
-            }
-        } else if (def.kind == 1) {
-            for (const auto &channel : profile.channels) {
-                if (channel.kind != crawling::RemoteChannelKind::Switch3) continue;
-                combo->addItem(QStringLiteral("%1 %2").arg(channel.key, channel.label),
-                               channel.key);
-            }
-        } else {
-            for (const auto &button : profile.buttons)
-                combo->addItem(button.key, button.key);
-        }
-
-        auto *sign = new QComboBox(body);
-        sign->setMinimumWidth(72);
-        if (def.kind == 0) {
-            sign->addItem(QStringLiteral("正向"), 1);
-            sign->addItem(QStringLiteral("反向"), -1);
-        } else {
-            sign->addItem(QStringLiteral("—"), 0);
-            sign->setEnabled(false);
-        }
-
-        grid->addWidget(label, row, 0);
-        grid->addWidget(combo, row, 1);
-        grid->addWidget(sign, row, 2);
-        m_remoteMappingCombos.insert(semantic, combo);
-        m_remoteSignCombos.insert(semantic, sign);
-        ++row;
-    }
-    grid->setRowStretch(row, 1);
+    m_remoteMappingBody = body;
+    m_remoteMappingGrid = grid;
     scroll->setWidget(body);
     outer->addWidget(scroll);
 
@@ -5696,8 +5691,89 @@ QWidget *RobotControlPanel::buildRemoteMappingEditor(QWidget *parent)
     connect(revert, &QPushButton::clicked, this,
             &RobotControlPanel::refreshRemoteMappingEditor);
 
+    populateRemoteMappingRows();
     refreshRemoteMappingEditor();
     return box;
+}
+
+void RobotControlPanel::populateRemoteMappingRows()
+{
+    if (!m_remoteMappingGrid || !m_remoteMappingBody) return;
+    const auto profile =
+        m_remoteMapper ? m_remoteMapper->profile()
+                       : crawling::RemotePlatformRegistry::instance().profile(
+                             m_remotePlatformId);
+    m_remoteMappingCombos.clear();
+    m_remoteSignCombos.clear();
+    int row = 0;
+    const auto addRow = [this, &profile, &row](const QString &key,
+                                               const QString &labelText, int kind) {
+        auto *label = new QLabel(labelText, m_remoteMappingBody);
+        auto *combo = new QComboBox(m_remoteMappingBody);
+        combo->setMinimumWidth(210);
+        combo->addItem(QStringLiteral("（不绑定）"), QString());
+        if (kind == 0) {
+            for (const auto &channel : profile.channels) {
+                if (channel.kind == crawling::RemoteChannelKind::Switch3) continue;
+                combo->addItem(QStringLiteral("%1 %2").arg(channel.key, channel.label),
+                               channel.key);
+            }
+        } else if (kind == 1) {
+            for (const auto &channel : profile.channels) {
+                if (channel.kind != crawling::RemoteChannelKind::Switch3) continue;
+                combo->addItem(QStringLiteral("%1 %2").arg(channel.key, channel.label),
+                               channel.key);
+            }
+        } else {
+            for (const auto &button : profile.buttons)
+                combo->addItem(button.key, button.key);
+        }
+        auto *sign = new QComboBox(m_remoteMappingBody);
+        sign->setMinimumWidth(72);
+        if (kind == 0) {
+            sign->addItem(QStringLiteral("正向"), 1);
+            sign->addItem(QStringLiteral("反向"), -1);
+        } else {
+            sign->addItem(QStringLiteral("—"), 0);
+            sign->setEnabled(false);
+        }
+        m_remoteMappingGrid->addWidget(label, row, 0);
+        m_remoteMappingGrid->addWidget(combo, row, 1);
+        m_remoteMappingGrid->addWidget(sign, row, 2);
+        m_remoteMappingCombos.insert(key, combo);
+        m_remoteSignCombos.insert(key, sign);
+        ++row;
+    };
+    for (const auto &def : kRemoteMappingRows) {
+        addRow(QString::fromLatin1(def.semantic), QString::fromUtf8(def.label), def.kind);
+    }
+    // 逐台已配置电机各占一行：每台可单独选通道与方向，不写死 Z1/Z2。
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto &motors = m_settings.clampMotors[axis];
+        for (int index = 0; index < motors.size(); ++index) {
+            const QString defaultName =
+                QStringLiteral("%1%2").arg(remoteAxisLetter(axis)).arg(index + 1);
+            const QString alias = motors.at(index).alias.trimmed();
+            const QString labelText =
+                alias.isEmpty() ? defaultName
+                                : QStringLiteral("%1（%2）").arg(defaultName, alias);
+            addRow(QStringLiteral("motor:%1:%2").arg(axis).arg(index), labelText, 0);
+        }
+    }
+    m_remoteMappingGrid->setRowStretch(row, 1);
+}
+
+void RobotControlPanel::rebuildRemoteMappingRows()
+{
+    if (!m_remoteMappingGrid || !m_remoteMappingBody) return;
+    m_remoteMappingCombos.clear();
+    m_remoteSignCombos.clear();
+    while (QLayoutItem *item = m_remoteMappingGrid->takeAt(0)) {
+        if (QWidget *widget = item->widget()) widget->deleteLater();
+        delete item;
+    }
+    populateRemoteMappingRows();
+    refreshRemoteMappingEditor();
 }
 
 void RobotControlPanel::refreshRemoteMappingEditor()
@@ -5709,23 +5785,41 @@ void RobotControlPanel::refreshRemoteMappingEditor()
                              m_remotePlatformId);
     for (auto it = m_remoteMappingCombos.constBegin();
          it != m_remoteMappingCombos.constEnd(); ++it) {
-        const QString semantic = it.key();
+        const QString key = it.key();
         QComboBox *combo = it.value();
-        QComboBox *sign = m_remoteSignCombos.value(semantic);
+        QComboBox *sign = m_remoteSignCombos.value(key);
         if (!combo) continue;
-        const int kind = remoteMappingKind(semantic);
         const QSignalBlocker comboBlocker(combo);
         const QSignalBlocker signBlocker(sign);
-        QString key;
-        if (kind == 0) {
-            key = remoteAxisKey(profile.mapping, semantic);
-            if (sign) sign->setCurrentIndex(sign->findData(remoteAxisSign(profile.mapping, semantic)));
-        } else if (kind == 1) {
-            key = remoteSwitchKey(profile.mapping, semantic);
+        QString channelKey;
+        int direction = 1;
+        if (key.startsWith(QStringLiteral("motor:"))) {
+            const QStringList parts = key.split(QLatin1Char(':'));
+            const int axis = parts.value(1).toInt();
+            const int index = parts.value(2).toInt();
+            for (const auto &motor : profile.mapping.motorChannels) {
+                if (motor.axis == axis && motor.index == index) {
+                    channelKey = motor.channel;
+                    direction = motor.sign < 0 ? -1 : 1;
+                    break;
+                }
+            }
         } else {
-            key = remoteButtonKey(profile.mapping, semantic);
+            const int kind = remoteMappingKind(key);
+            if (kind == 0) {
+                channelKey = remoteAxisKey(profile.mapping, key);
+                direction = remoteAxisSign(profile.mapping, key);
+            } else if (kind == 1) {
+                channelKey = remoteSwitchKey(profile.mapping, key);
+            } else {
+                channelKey = remoteButtonKey(profile.mapping, key);
+            }
         }
-        const int index = combo->findData(key.trimmed());
+        if (sign) {
+            const int signIndex = sign->findData(direction);
+            if (signIndex >= 0) sign->setCurrentIndex(signIndex);
+        }
+        const int index = combo->findData(channelKey.trimmed());
         combo->setCurrentIndex(index >= 0 ? index : 0);
     }
 }
@@ -5736,19 +5830,44 @@ void RobotControlPanel::applyRemoteMappingEdits()
     auto profile = registry.profile(m_remotePlatformId);
     for (auto it = m_remoteMappingCombos.constBegin();
          it != m_remoteMappingCombos.constEnd(); ++it) {
-        const QString semantic = it.key();
+        const QString key = it.key();
         QComboBox *combo = it.value();
         if (!combo) continue;
-        const QString key = combo->currentData().toString();
-        const int kind = remoteMappingKind(semantic);
+        const QString channelKey = combo->currentData().toString().trimmed();
+        QComboBox *sign = m_remoteSignCombos.value(key);
+        if (key.startsWith(QStringLiteral("motor:"))) {
+            const QStringList parts = key.split(QLatin1Char(':'));
+            const int axis = parts.value(1).toInt();
+            const int index = parts.value(2).toInt();
+            const int direction =
+                sign ? (sign->currentData().toInt() < 0 ? -1 : 1) : 1;
+            bool found = false;
+            for (auto &motor : profile.mapping.motorChannels) {
+                if (motor.axis == axis && motor.index == index) {
+                    motor.channel = channelKey;
+                    motor.sign = direction;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                crawling::RemoteMotorChannelMapping binding;
+                binding.axis = axis;
+                binding.index = index;
+                binding.channel = channelKey;
+                binding.sign = direction;
+                profile.mapping.motorChannels.append(binding);
+            }
+            continue;
+        }
+        const int kind = remoteMappingKind(key);
         if (kind == 0) {
-            QComboBox *sign = m_remoteSignCombos.value(semantic);
             const int direction = sign ? sign->currentData().toInt() : 1;
-            setRemoteAxis(&profile.mapping, semantic, key, direction);
+            setRemoteAxis(&profile.mapping, key, channelKey, direction);
         } else if (kind == 1) {
-            setRemoteSwitch(&profile.mapping, semantic, key);
+            setRemoteSwitch(&profile.mapping, key, channelKey);
         } else {
-            setRemoteButton(&profile.mapping, semantic, key);
+            setRemoteButton(&profile.mapping, key, channelKey);
         }
     }
 
@@ -5875,24 +5994,26 @@ void RobotControlPanel::rebuildRemoteMonitor()
     if (mapping.linear.bound() || mapping.angular.bound())
         hints << QStringLiteral("左摇杆 %1/%2 → 前进后退·左右")
                      .arg(mapping.linear.channel, mapping.angular.channel);
-    if (mapping.spacing.bound())
-        hints << QStringLiteral("%1 → X%2 探头间距")
-                     .arg(mapping.spacing.channel)
-                     .arg(mapping.spacingMotor.index + 1);
-    if (mapping.lift.bound()) {
-        QStringList motors;
-        for (const auto &motor : mapping.liftMotors)
-            motors << QStringLiteral("Z%1").arg(motor.index + 1);
-        hints << QStringLiteral("%1 → %2 同步升降")
-                     .arg(mapping.lift.channel, motors.join(QLatin1Char('+')));
+    // 逐电机绑定：同一通道绑多台电机时合并显示，例如 T3 → Z1+Z2。
+    QHash<QString, QStringList> channelMotors;
+    QStringList channelOrder;
+    for (const auto &motor : mapping.motorChannels) {
+        if (!motor.bound()) continue;
+        const QString channel = motor.channel;
+        if (!channelMotors.contains(channel)) {
+            channelMotors.insert(channel, {});
+            channelOrder.append(channel);
+        }
+        channelMotors[channel].append(
+            QStringLiteral("%1%2").arg(remoteAxisLetter(motor.axis)).arg(motor.index + 1));
+    }
+    for (const QString &channel : channelOrder) {
+        hints << QStringLiteral("%1 → %2")
+                     .arg(channel, channelMotors.value(channel).join(QLatin1Char('+')));
     }
     if (mapping.driveSpeed.bound())
         hints << QStringLiteral("%1 → 左右拨动增减底盘速度")
                      .arg(mapping.driveSpeed.channel);
-    if (mapping.laserProfileSwing.bound())
-        hints << QStringLiteral("%1 → X%2 激光轮廓仪摆动")
-                     .arg(mapping.laserProfileSwing.channel)
-                     .arg(mapping.laserProfileSwingMotor.index + 1);
     if (!mapping.buttonEnable.isEmpty())
         hints << QStringLiteral("%1 → 使能").arg(mapping.buttonEnable);
     if (!mapping.buttonEmergencyStop.isEmpty())

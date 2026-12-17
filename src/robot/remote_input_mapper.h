@@ -4,6 +4,10 @@
 
 #include <QHash>
 #include <QObject>
+#include <QPair>
+#include <QSet>
+#include <QVector>
+#include <array>
 
 namespace crawling {
 
@@ -28,6 +32,12 @@ class RemoteInputMapper : public QObject {
   void setDeadzone(int deadzone);
   int deadzone() const { return deadzone_; }
 
+  // 当前配置的电机布局与各轴“同步运动”勾选状态：
+  //   勾选同步时，同轴任一台绑定通道有输出就把同一百分比下发给该轴所有已配置电机；
+  //   未勾选时各电机只按自己的绑定通道独立运动。
+  void setMotorLayout(const std::array<QVector<int>, 3> &motorIndicesByAxis,
+                      const std::array<bool, 3> &syncEnabled);
+
   // 失联/断开/切平台时调用：把所有输出归零并清掉按键边沿状态。
   void reset();
 
@@ -46,21 +56,28 @@ class RemoteInputMapper : public QObject {
  private:
   int axisLevel(const RemoteChannelSample &sample, const RemoteAxisMapping &mapping,
                 int previous) const;
+  // 每根双轴摇杆按偏离量只取主轴（带小幅迟滞），次轴本帧输出抑制为 0。
+  void updateStickDominance(const RemoteChannelSample &sample);
   int axisPercent(const RemoteChannelSample &sample,
                   const RemoteAxisMapping &mapping) const;
   // -2 未绑定，-1 下档，0 中档，1 上档
   int switchBand(const RemoteChannelSample &sample, const QString &key) const;
   void updateArmed(int band);
   void emitMotorJog(int axis, int index, int percent);
+  void emitZeroForMotorTargets();
   void handleButton(const RemoteChannelSample &sample, const QString &key,
                     RemoteAction action, bool requireTakeover);
 
   RemotePlatformProfile profile_;
+  std::array<QVector<int>, 3> motorIndicesByAxis_;
+  std::array<bool, 3> syncEnabled_{false, false, false};
   bool takeover_ = false;
   bool armed_ = false;
   int deadzone_ = 80;
   int lastLinear_ = 0;
   int lastAngular_ = 0;
+  QSet<QString> suppressedChannels_;
+  QHash<QString, QString> stickDominant_;
   int lastSpeedPreset_ = -1;
   int lastDriveSpeedStep_ = 0;
   qint64 lastDriveSpeedTickMs_ = 0;

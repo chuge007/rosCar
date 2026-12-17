@@ -99,6 +99,9 @@ class ClampMotorControlWidget final : public QWidget {
   void setRemoteSettings(const ClampMotorAxes& axes,
                          const std::array<bool, 3>& syncEnabled);
   void setRemoteConnected(bool connected);
+  // 逐台电机连接结果：只启用已连接电机的滑块，未连接电机的滑块置灰并归零。
+  void setMotorConnectedState(int axis, int index, bool connected);
+  void clearMotorConnectedStates();
   void resetControls();
   // 外部（实体摇杆/按键）驱动单个电机点动：percent 为 -100..100，0 表示停。
   // 只做视觉同步 + 走既有 queueMotorSpeed 下发，不触发同轴“同步运动”扇出，
@@ -128,6 +131,7 @@ public slots:
   QHash<int, QPointer<QSlider>> sliders_;
   QHash<int, QPointer<QLabel>> speedLabels_;
   QHash<int, QPointer<QLabel>> limitHints_;
+  QHash<int, bool> motorConnectedState_;
   void updateSpeedLabel(int key, int rpm);
   ClampMotorAxes remoteAxes_;
   std::array<bool, 3> remoteSyncEnabled_ = {false, false, false};

@@ -816,6 +816,8 @@ ClampMotorControlWidget::ClampMotorControlWidget(ClampMotorController* controlle
             this, &ClampMotorControlWidget::rebuild);
     connect(controller_.data(), &ClampMotorController::controlsResetRequested,
             this, &ClampMotorControlWidget::resetControls);
+    connect(controller_.data(), &ClampMotorController::motorConnectionChanged,
+            this, &ClampMotorControlWidget::setMotorConnectedState);
     connect(controller_.data(), &ClampMotorController::connectionChanged,
             this, [this](bool connected, const QString&) {
               if (!connected) resetControls();
@@ -832,6 +834,7 @@ ClampMotorControlWidget::ClampMotorControlWidget(ClampMotorController* controlle
 void ClampMotorControlWidget::setRemoteMode(bool remote) {
   if (remote_ == remote) return;
   remote_ = remote;
+  motorConnectedState_.clear();
   if (remote_ && controller_) {
     disconnect(controller_, nullptr, this, nullptr);
     controller_ = nullptr;
@@ -851,6 +854,38 @@ void ClampMotorControlWidget::setRemoteConnected(bool connected) {
   if (remoteConnected_ == connected) return;
   remoteConnected_ = connected;
   if (remote_) rebuild();
+}
+
+void ClampMotorControlWidget::setMotorConnectedState(int axis, int index,
+                                                      bool connected) {
+  if (axis < 0 || axis >= 3 || index < 0) return;
+  const int key = axis * 1000 + index;
+  if (motorConnectedState_.contains(key) &&
+      motorConnectedState_.value(key) == connected)
+    return;
+  motorConnectedState_.insert(key, connected);
+  auto slider = sliders_.value(key);
+  if (!slider) return;
+  const bool portConfigured = slider->property("portConfigured").toBool();
+  const bool linkReady = !remote_ || remoteConnected_;
+  slider->setEnabled(portConfigured && linkReady && connected);
+  if (!connected) {
+    if (slider->value() != 0) {
+      const QSignalBlocker blocker(slider);
+      slider->setValue(0);
+    }
+    updateSpeedLabel(key, 0);
+    pendingMotorSpeeds_.remove(key);
+  }
+}
+
+void ClampMotorControlWidget::clearMotorConnectedStates() {
+  motorConnectedState_.clear();
+  const bool linkReady = !remote_ || remoteConnected_;
+  for (auto it = sliders_.constBegin(); it != sliders_.constEnd(); ++it) {
+    if (auto slider = it.value())
+      slider->setEnabled(slider->property("portConfigured").toBool() && linkReady);
+  }
 }
 
 void ClampMotorControlWidget::applyLimitReached(int axis, int index,
@@ -1014,6 +1049,11 @@ void ClampMotorControlWidget::rebuild() {
       limitHint->setMinimumWidth(72);
       grid->addWidget(limitHint, row, 5);
       const int key = axis * 1000 + index;
+      slider->setProperty("portConfigured", !motor.serialPort.trimmed().isEmpty());
+      const auto stateIt = motorConnectedState_.constFind(key);
+      const bool linkReady = !remote_ || remoteConnected_;
+      const bool available =
+          stateIt == motorConnectedState_.constEnd() ? linkReady : stateIt.value();
       sliders_.insert(key, slider);
       speedLabels_.insert(key, speedLabel);
       limitHints_.insert(key, limitHint);
@@ -1041,8 +1081,8 @@ void ClampMotorControlWidget::rebuild() {
         syncing_ = false;
       });
       connect(slider, &QSlider::sliderReleased, slider, [slider] { slider->setValue(0); });
-      slider->setEnabled(!motor.serialPort.trimmed().isEmpty() &&
-                         (!remote_ || remoteConnected_));
+      slider->setEnabled(slider->property("portConfigured").toBool() &&
+                         linkReady && available);
       group->append(slider);
     }
   }

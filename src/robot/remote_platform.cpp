@@ -111,11 +111,21 @@ QJsonObject axisMappingToJson(const RemoteAxisMapping &mapping) {
   return object;
 }
 
-QJsonObject motorTargetToJson(const RemoteMotorTarget &target) {
+RemoteMotorChannelMapping readMotorChannelMapping(const QJsonObject &object) {
+  RemoteMotorChannelMapping mapping;
+  mapping.axis = object.value(QStringLiteral("axis")).toInt(0);
+  mapping.index = object.value(QStringLiteral("index")).toInt(0);
+  mapping.channel = object.value(QStringLiteral("channel")).toString().trimmed();
+  mapping.sign = object.value(QStringLiteral("sign")).toInt(1) < 0 ? -1 : 1;
+  return mapping;
+}
+
+QJsonObject motorChannelMappingToJson(const RemoteMotorChannelMapping &mapping) {
   QJsonObject object;
-  object.insert(QStringLiteral("axis"), target.axis);
-  object.insert(QStringLiteral("index"), target.index);
-  object.insert(QStringLiteral("sign"), target.sign);
+  object.insert(QStringLiteral("axis"), mapping.axis);
+  object.insert(QStringLiteral("index"), mapping.index);
+  object.insert(QStringLiteral("channel"), mapping.channel);
+  object.insert(QStringLiteral("sign"), mapping.sign);
   return object;
 }
 
@@ -201,13 +211,22 @@ QString RemotePlatformProfile::validationError() const {
   const QVector<QPair<QString, RemoteAxisMapping>> axisMappings{
       {QStringLiteral("drive.linear"), mapping.linear},
       {QStringLiteral("drive.angular"), mapping.angular},
-      {QStringLiteral("drive.speed"), mapping.driveSpeed},
-      {QStringLiteral("laserProfile.swing"), mapping.laserProfileSwing},
-      {QStringLiteral("probe.spacing"), mapping.spacing},
-      {QStringLiteral("probe.lift"), mapping.lift}};
+      {QStringLiteral("drive.speed"), mapping.driveSpeed}};
   for (const auto &pair : axisMappings) {
     const QString error = checkChannel(pair.second, pair.first);
     if (!error.isEmpty()) return error;
+  }
+  for (const auto &motor : mapping.motorChannels) {
+    if (motor.axis < 0 || motor.axis > 2)
+      return QStringLiteral("电机通道绑定的轴 %1 非法").arg(motor.axis);
+    if (motor.index < 0)
+      return QStringLiteral("电机通道绑定的索引 %1 非法").arg(motor.index);
+    if (!motor.bound()) continue;
+    if (!channel(motor.channel))
+      return QStringLiteral("电机 axis=%1 index=%2 引用了不存在的通道 %3")
+          .arg(motor.axis)
+          .arg(motor.index)
+          .arg(motor.channel);
   }
   const QVector<QPair<QString, QString>> switchMappings{
       {QStringLiteral("mode.interlock"), mapping.interlockSwitch},
@@ -234,8 +253,6 @@ QString RemotePlatformProfile::validationError() const {
       return QStringLiteral("语义 %1 引用了不存在的按键 %2")
           .arg(pair.first, pair.second);
   }
-  if (mapping.lift.bound() && mapping.liftMotors.isEmpty())
-    return QStringLiteral("probe.lift 未指定目标电机");
   return QString();
 }
 
@@ -322,19 +339,10 @@ QJsonObject RemotePlatformProfile::toJson() const {
                        axisMappingToJson(mapping.angular));
   mappingObject.insert(QStringLiteral("drive.speed"),
                        axisMappingToJson(mapping.driveSpeed));
-  QJsonObject laserProfileSwing = axisMappingToJson(mapping.laserProfileSwing);
-  laserProfileSwing.insert(QStringLiteral("motor"),
-                           motorTargetToJson(mapping.laserProfileSwingMotor));
-  mappingObject.insert(QStringLiteral("laserProfile.swing"), laserProfileSwing);
-  QJsonObject spacing = axisMappingToJson(mapping.spacing);
-  spacing.insert(QStringLiteral("motor"), motorTargetToJson(mapping.spacingMotor));
-  mappingObject.insert(QStringLiteral("probe.spacing"), spacing);
-  QJsonObject lift = axisMappingToJson(mapping.lift);
-  QJsonArray liftMotors;
-  for (const auto &motor : mapping.liftMotors)
-    liftMotors.append(motorTargetToJson(motor));
-  lift.insert(QStringLiteral("motors"), liftMotors);
-  mappingObject.insert(QStringLiteral("probe.lift"), lift);
+  QJsonArray motorChannels;
+  for (const auto &motor : mapping.motorChannels)
+    motorChannels.append(motorChannelMappingToJson(motor));
+  mappingObject.insert(QStringLiteral("motorChannels"), motorChannels);
 
   QJsonObject interlock;
   interlock.insert(QStringLiteral("switch"), mapping.interlockSwitch);
@@ -444,23 +452,39 @@ bool RemotePlatformProfile::fromJson(const QJsonObject &object,
   profile.mapping.driveSpeed =
       readAxisMapping(mapping.value(QStringLiteral("drive.speed")).toObject());
 
-  const QJsonObject laserProfileSwing =
-      mapping.value(QStringLiteral("laserProfile.swing")).toObject();
-  profile.mapping.laserProfileSwing = readAxisMapping(laserProfileSwing);
-  if (laserProfileSwing.contains(QStringLiteral("motor")))
-    profile.mapping.laserProfileSwingMotor =
-        readMotorTarget(laserProfileSwing.value(QStringLiteral("motor")).toObject());
-
-  const QJsonObject spacing = mapping.value(QStringLiteral("probe.spacing")).toObject();
-  profile.mapping.spacing = readAxisMapping(spacing);
-  if (spacing.contains(QStringLiteral("motor")))
-    profile.mapping.spacingMotor =
-        readMotorTarget(spacing.value(QStringLiteral("motor")).toObject());
-
-  const QJsonObject lift = mapping.value(QStringLiteral("probe.lift")).toObject();
-  profile.mapping.lift = readAxisMapping(lift);
-  for (const auto &value : lift.value(QStringLiteral("motors")).toArray())
-    profile.mapping.liftMotors.append(readMotorTarget(value.toObject()));
+  const QJsonArray motorChannelsArray =
+      mapping.value(QStringLiteral("motorChannels")).toArray();
+  if (mapping.contains(QStringLiteral("motorChannels"))) {
+    for (const auto &value : motorChannelsArray)
+      profile.mapping.motorChannels.append(
+          readMotorChannelMapping(value.toObject()));
+  } else {
+    // 旧配置迁移：把按功能分组的 probe.lift / probe.spacing /
+    // laserProfile.swing 展开成逐电机绑定。
+    const auto appendLegacy = [&profile](const QJsonObject &legacy) {
+      if (legacy.isEmpty()) return;
+      const RemoteAxisMapping axisMapping = readAxisMapping(legacy);
+      if (!axisMapping.bound()) return;
+      const auto appendBinding = [&](const RemoteMotorTarget &target) {
+        RemoteMotorChannelMapping binding;
+        binding.axis = target.axis;
+        binding.index = target.index;
+        binding.channel = axisMapping.channel;
+        binding.sign = (axisMapping.sign < 0 ? -1 : 1) *
+                       (target.sign < 0 ? -1 : 1);
+        profile.mapping.motorChannels.append(binding);
+      };
+      if (legacy.contains(QStringLiteral("motor")))
+        appendBinding(readMotorTarget(
+            legacy.value(QStringLiteral("motor")).toObject()));
+      for (const auto &value :
+           legacy.value(QStringLiteral("motors")).toArray())
+        appendBinding(readMotorTarget(value.toObject()));
+    };
+    appendLegacy(mapping.value(QStringLiteral("laserProfile.swing")).toObject());
+    appendLegacy(mapping.value(QStringLiteral("probe.spacing")).toObject());
+    appendLegacy(mapping.value(QStringLiteral("probe.lift")).toObject());
+  }
 
   const QJsonObject interlock = mapping.value(QStringLiteral("mode.interlock")).toObject();
   profile.mapping.interlockSwitch =
@@ -514,7 +538,7 @@ bool RemotePlatformProfile::fromJson(const QJsonObject &object,
 
 RemotePlatformProfile RemotePlatformRegistry::builtinHc10Pro() {
   RemotePlatformProfile profile;
-  profile.schemaVersion = 2;
+  profile.schemaVersion = 3;
   profile.id = QStringLiteral("hc10pro");
   profile.displayName = QStringLiteral("HC10pro 手持地面站");
   profile.baudRate = 115200;
@@ -572,18 +596,13 @@ RemotePlatformProfile RemotePlatformRegistry::builtinHc10Pro() {
   profile.mapping.angular.sign = 1;
   profile.mapping.driveSpeed.channel = QStringLiteral("T6");
   profile.mapping.driveSpeed.sign = 1;
-  profile.mapping.laserProfileSwing.channel = QStringLiteral("T8");
-  profile.mapping.laserProfileSwing.sign = 1;
-  profile.mapping.laserProfileSwingMotor = RemoteMotorTarget{0, 0, 1};
-  profile.mapping.spacing.channel = QStringLiteral("T4");
-  profile.mapping.spacing.sign = 1;
-  profile.mapping.spacingMotor.axis = 0;
-  profile.mapping.spacingMotor.index = 1;
-  profile.mapping.spacingMotor.sign = 1;
-  profile.mapping.lift.channel = QStringLiteral("T3");
-  profile.mapping.lift.sign = 1;
-  profile.mapping.liftMotors.append(RemoteMotorTarget{2, 0, 1});
-  profile.mapping.liftMotors.append(RemoteMotorTarget{2, 1, 1});
+  // 逐电机绑定：X1 激光轮廓摆动、X2 探头间距、Z1/Z2 探头升降。
+  profile.mapping.motorChannels = {
+      RemoteMotorChannelMapping{0, 0, QStringLiteral("T8"), 1},
+      RemoteMotorChannelMapping{0, 1, QStringLiteral("T4"), 1},
+      RemoteMotorChannelMapping{2, 0, QStringLiteral("T3"), 1},
+      RemoteMotorChannelMapping{2, 1, QStringLiteral("T3"), 1},
+  };
   // 不要求模式开关（SA 不再作为门禁）：勾选“接管”即可驱动。
   profile.mapping.interlockSwitch.clear();
   profile.mapping.interlockArmedBand = QStringLiteral("up");
@@ -639,18 +658,38 @@ bool RemotePlatformRegistry::saveProfile(const RemotePlatformProfile &profile,
 void RemotePlatformRegistry::ensureBuiltinOnDisk() const {
   const QDir dir(profileDir());
   const QString path = dir.filePath(QStringLiteral("hc10pro.json"));
-  // 内置平台是随程序升级的权威配置：每次启动都按当前代码重写，
-  // 避免旧 hc10pro.json 覆盖新映射。
-  const QByteArray json =
-      QJsonDocument(builtinHc10Pro().toJson()).toJson(QJsonDocument::Indented);
-  QFile file(path);
-  if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
-      file.write(json) != json.size()) {
-    AppLogger::warning(
-        QStringLiteral("REMOTE.PLATFORM"),
-        QStringLiteral("event=builtin_profile_write_failed file=%1").arg(path));
+  // 内置平台是随程序升级的权威配置：旧 schema 每次启动按当前代码重写，
+  // 避免旧 hc10pro.json 覆盖新映射；schemaVersion>=3 且已含逐电机映射时
+  // 保留用户在界面保存的映射编辑。
+  bool rewriteBuiltin = true;
+  {
+    QFile existing(path);
+    if (existing.open(QIODevice::ReadOnly)) {
+      QJsonParseError parseError;
+      const QJsonDocument doc = QJsonDocument::fromJson(existing.readAll(), &parseError);
+      existing.close();
+      if (parseError.error == QJsonParseError::NoError && doc.isObject()) {
+        const QJsonObject root = doc.object();
+        const QJsonObject mapping =
+            root.value(QStringLiteral("mapping")).toObject();
+        if (root.value(QStringLiteral("schemaVersion")).toInt(0) >= 3 &&
+            mapping.contains(QStringLiteral("motorChannels")))
+          rewriteBuiltin = false;
+      }
+    }
   }
-  file.close();
+  if (rewriteBuiltin) {
+    const QByteArray json =
+        QJsonDocument(builtinHc10Pro().toJson()).toJson(QJsonDocument::Indented);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+        file.write(json) != json.size()) {
+      AppLogger::warning(
+          QStringLiteral("REMOTE.PLATFORM"),
+          QStringLiteral("event=builtin_profile_write_failed file=%1").arg(path));
+    }
+    file.close();
+  }
 
   // 新品牌模板：后缀是 .json.txt，不会被 reload 的 *.json 扫到，复制改名即可用。
   const QString templatePath = dir.filePath(QStringLiteral("generic_template.json.txt"));
@@ -707,9 +746,10 @@ void RemotePlatformRegistry::ensureBuiltinOnDisk() const {
     "drive.linear": { "channel": "T2", "sign": 1 },
     "drive.angular": { "channel": "T1", "sign": 1 },
     "drive.speed": { "channel": "", "sign": 1 },
-    "laserProfile.swing": { "channel": "", "sign": 1, "motor": { "axis": 0, "index": 0, "sign": 1 } },
-    "probe.spacing": { "channel": "", "sign": 1, "motor": { "axis": 0, "index": 1, "sign": 1 } },
-    "probe.lift": { "channel": "", "sign": 1, "motors": [] },
+    "motorChannels": [
+      { "axis": 0, "index": 0, "channel": "", "sign": 1 },
+      { "axis": 0, "index": 1, "channel": "", "sign": 1 }
+    ],
     "mode.interlock": { "switch": "", "armed": "up" },
     "speed.preset": { "switch": "", "down": 20, "mid": 50, "up": 80 },
     "action.enable": { "button": "" },
