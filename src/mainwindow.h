@@ -71,6 +71,7 @@ private slots:
     void processPlaybackFrame(const QByteArray &packet, int pointCount, int beamCount);
     void saveScanSession();
     void loadScanSession();
+    void exportScanImage(bool includeWaveform);
     void showScreenLayoutDialog();
 
 private:

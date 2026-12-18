@@ -5,8 +5,8 @@
 #include <QMouseEvent>
 #include <QShowEvent>
 #include <QWheelEvent>
-#include <QBuffer>
 #include <QDataStream>
+#include <QtEndian>
 #include <QDebug>
 #include <QPointer>
 #include <QSet>
@@ -2043,28 +2043,49 @@ void BScanWidget::saveTo(QDataStream &out) const
         << bool(m_hasOrigin) << m_rangeStart << m_rangeEnd
         << bool(m_gateEnabled) << m_gateStart << m_gateEnd;
 
-    QByteArray png;
-    if (!m_image.isNull() && m_usedColumns > 0) {
-        QImage storage(m_usedColumns, m_image.height(), QImage::Format_ARGB32);
-        storage.fill(Qt::transparent);
-        for (int x = 0; x < m_usedColumns && x < m_columns.size(); ++x) {
-            const ColumnData &column = m_columns[x];
-            if (!column.valid)
-                continue;
-            const int alpha = column.interpolated ? 128 : 255;
-            for (int y = 0; y < storage.height(); ++y) {
-                const int value = qBound(0, qRound(normalizedMagnitude(column, y) * 255.0), 255);
-                storage.setPixelColor(x, y, QColor(value, value, value, alpha));
-            }
-        }
-        QBuffer buffer(&png);
-        buffer.open(QIODevice::WriteOnly);
-        storage.save(&buffer, "PNG");
+    out << qint32(m_image.height()) << qint32(m_viewMode) << qint32(m_paletteMode)
+        << qint32(m_scaleMode) << m_fixedScaleMaximum << m_dynamicMaximum
+        << m_displayLower << m_displayUpper << m_displayGamma << m_displayReject
+        << m_customPaletteStart << m_customPaletteEnd
+        << qint32(m_colorRuleMode) << qint32(m_thresholdValueMode)
+        << quint32(m_thresholdBands.size());
+    for (const auto &band : m_thresholdBands)
+        out << band.lower << band.upper << band.color;
+    out << m_gateThreshold << m_surfaceEnabled << m_surfaceAlignGate
+        << m_surfaceWindowStart << m_surfaceWindowEnd << m_surfaceThreshold
+        << m_surfaceReferenceValid << m_surfaceReference
+        << m_surfaceLastValid << m_surfaceLast << m_surfaceHoldMissing
+        << m_interpolateMissing << qint32(m_gapColumns) << qint32(m_largestGap);
+
+    // Preserve the signed samples before display scaling or the TOFD color map.
+    const int rows = m_image.height();
+    if (m_usedColumns > m_columns.size() || m_usedColumns > 65536
+        || (m_usedColumns > 0 && (rows < 1 || rows > 1024))) {
+        out.setStatus(QDataStream::WriteFailed);
+        return;
     }
-    out << png;
+    qint16 buffer[1024];
+    for (int x = 0; x < m_usedColumns && out.status() == QDataStream::Ok; ++x) {
+        const ColumnData &column = m_columns[x];
+        if (!column.valid) {
+            out << quint8(0);
+            continue;
+        }
+        if (column.samples.size() != rows) {
+            out.setStatus(QDataStream::WriteFailed);
+            return;
+        }
+        const quint8 flags = 1 | (column.interpolated ? 2 : 0)
+                              | (column.surfaceValid ? 4 : 0);
+        out << flags << column.scale << column.surface;
+        qToLittleEndian<qint16>(column.samples.constData(), rows, buffer);
+        const int bytes = rows * int(sizeof(qint16));
+        if (out.writeRawData(reinterpret_cast<const char *>(buffer), bytes) != bytes)
+            out.setStatus(QDataStream::WriteFailed);
+    }
 }
 
-bool BScanWidget::loadFrom(QDataStream &in)
+bool BScanWidget::loadFrom(QDataStream &in, quint32 sessionVersion, bool validateOnly)
 {
     qint32 encoderPrecision = 10, direction = 0, usedColumns = 0;
     double mmPerCount = 0.0, rangeStart = 0.0, rangeEnd = 50.0, gateStart = 0.0, gateEnd = 50.0;
@@ -2080,15 +2101,6 @@ bool BScanWidget::loadFrom(QDataStream &in)
         || rangeEnd <= rangeStart)
         return false;
 
-    QByteArray png;
-    in >> png;
-    if (in.status() != QDataStream::Ok || png.size() > 256 * 1024 * 1024)
-        return false;
-    const QImage storage = png.isEmpty() ? QImage() : QImage::fromData(png, "PNG");
-    if (!png.isEmpty() && (storage.isNull() || storage.width() > 65536
-                            || storage.height() > 1024))
-        return false;
-
     m_encoderPrecision = qMax(1, int(encoderPrecision));
     m_mmPerCount = qMax(0.0, mmPerCount);
     m_direction = direction;
@@ -2102,6 +2114,19 @@ bool BScanWidget::loadFrom(QDataStream &in)
     m_gateStart = gateStart;
     m_gateEnd = gateEnd;
     m_lastColumn = m_usedColumns - 1;
+    if (sessionVersion >= 4)
+        return loadSignedColumns(in, validateOnly);
+
+    QByteArray png;
+    in >> png;
+    if (in.status() != QDataStream::Ok || png.size() > 256 * 1024 * 1024)
+        return false;
+    const QImage storage = png.isEmpty() ? QImage() : QImage::fromData(png, "PNG");
+    if (!png.isEmpty() && (storage.isNull() || storage.width() != m_usedColumns
+                            || storage.height() > 1024))
+        return false;
+    if (validateOnly)
+        return true;
     if (!storage.isNull()) {
         m_acquiredColumns = 0;
         m_interpolatedColumns = 0;
@@ -2143,8 +2168,116 @@ bool BScanWidget::loadFrom(QDataStream &in)
         m_image = {};
         m_columns.clear();
     }
-    update();
+    resetView();
     return true;
+}
+
+bool BScanWidget::loadSignedColumns(QDataStream &in, bool validateOnly)
+{
+    qint32 rows = 0, viewMode = 0, paletteMode = 0, scaleMode = 0;
+    qint32 colorRule = 0, thresholdMode = 0, gapColumns = 0, largestGap = 0;
+    quint32 bandCount = 0;
+    in >> rows >> viewMode >> paletteMode >> scaleMode
+       >> m_fixedScaleMaximum >> m_dynamicMaximum
+       >> m_displayLower >> m_displayUpper >> m_displayGamma >> m_displayReject
+       >> m_customPaletteStart >> m_customPaletteEnd
+       >> colorRule >> thresholdMode >> bandCount;
+    if (in.status() != QDataStream::Ok || rows < 0 || rows > 1024
+        || (m_usedColumns > 0 && rows == 0)
+        || viewMode < AmplitudeView || viewMode > ProfileView
+        || paletteMode < HeatPalette || paletteMode > TofdPalette
+        || scaleMode < FixedFullScale || scaleMode > DynamicScale
+        || colorRule < ScanPalette::ContinuousColorRule || colorRule > ScanPalette::ThresholdBandsColorRule
+        || thresholdMode < ScanPalette::PercentageThresholdValues || thresholdMode > ScanPalette::AbsoluteThresholdValues
+        || bandCount > 256)
+        return false;
+    m_thresholdBands.clear();
+    for (quint32 i = 0; i < bandCount; ++i) {
+        ScanPalette::ThresholdColorBand band;
+        in >> band.lower >> band.upper >> band.color;
+        if (!qIsFinite(band.lower) || !qIsFinite(band.upper) || !band.color.isValid())
+            return false;
+        m_thresholdBands.append(band);
+    }
+    in >> m_gateThreshold >> m_surfaceEnabled >> m_surfaceAlignGate
+       >> m_surfaceWindowStart >> m_surfaceWindowEnd >> m_surfaceThreshold
+       >> m_surfaceReferenceValid >> m_surfaceReference
+       >> m_surfaceLastValid >> m_surfaceLast >> m_surfaceHoldMissing
+       >> m_interpolateMissing >> gapColumns >> largestGap;
+    const double displayValues[] = {
+        m_fixedScaleMaximum, m_dynamicMaximum, m_displayLower, m_displayUpper,
+        m_displayGamma, m_displayReject, m_gateStart, m_gateEnd, m_gateThreshold,
+        m_surfaceWindowStart, m_surfaceWindowEnd, m_surfaceThreshold,
+        m_surfaceReference, m_surfaceLast
+    };
+    for (double value : displayValues) {
+        if (!qIsFinite(value))
+            return false;
+    }
+    if (in.status() != QDataStream::Ok || m_fixedScaleMaximum <= 0.0
+        || m_dynamicMaximum < 0.0 || m_displayGamma <= 0.0
+        || gapColumns < 0 || largestGap < 0)
+        return false;
+
+    m_viewMode = viewMode;
+    m_paletteMode = paletteMode;
+    m_scaleMode = scaleMode;
+    m_colorRuleMode = colorRule;
+    m_thresholdValueMode = thresholdMode;
+    m_gapColumns = gapColumns;
+    m_largestGap = largestGap;
+    m_acquiredColumns = 0;
+    m_interpolatedColumns = 0;
+    if (!validateOnly) {
+        m_columns.clear();
+        m_image = {};
+        if (m_usedColumns > 0) {
+            const int width = ((m_usedColumns + 4095) / 4096) * 4096;
+            m_image = QImage(width, rows, QImage::Format_Indexed8);
+            if (m_image.isNull())
+                return false;
+            m_image.fill((m_paletteMode == RfPalette || m_paletteMode == TofdPalette) ? 127 : 0);
+            m_columns.resize(width);
+        }
+    }
+    qint16 buffer[1024];
+    const int bytes = rows * int(sizeof(qint16));
+    for (int x = 0; x < m_usedColumns; ++x) {
+        quint8 flags = 0;
+        in >> flags;
+        if (in.status() != QDataStream::Ok || (flags != 0 && (flags & 1) == 0)
+            || flags > 7)
+            return false;
+        if (flags == 0)
+            continue;
+        double scale = 0.0, surface = 0.0;
+        in >> scale >> surface;
+        if (!qIsFinite(scale) || scale < 1.0 || !qIsFinite(surface)
+            || in.readRawData(reinterpret_cast<char *>(buffer), bytes) != bytes)
+            return false;
+        if (validateOnly)
+            continue;
+        ColumnData &column = m_columns[x];
+        column.valid = true;
+        column.interpolated = (flags & 2) != 0;
+        column.surfaceValid = (flags & 4) != 0;
+        column.scale = scale;
+        column.surface = surface;
+        column.samples.resize(rows);
+        qFromLittleEndian<qint16>(buffer, rows, column.samples.data());
+        for (qint16 sample : column.samples)
+            column.score = qMax(column.score, qAbs(int(sample)));
+        if (column.interpolated)
+            ++m_interpolatedColumns;
+        else
+            ++m_acquiredColumns;
+    }
+    if (!validateOnly) {
+        m_fullImageRebuildPending = false;
+        rebuildImage();
+        resetView();
+    }
+    return in.status() == QDataStream::Ok;
 }
 
 QRect BScanWidget::imageTargetRect() const

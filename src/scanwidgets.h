@@ -38,6 +38,8 @@ public:
                             const QVector<bool> &trackedGates);
     void setReviewCursor(double range, bool visible);
     void setDepthCursor(double depth, bool visible);
+    bool hasWaveform() const { return m_samples.size() >= 2; }
+    QPair<double, double> displayDepthRange() const { return {m_rangeStart, m_rangeEnd}; }
     quint64 paintCount() const { return m_paintCount; }
 
 signals:
@@ -134,6 +136,9 @@ public:
     int thresholdValueMode() const;
     static QVector<ScanPalette::ThresholdColorBand> defaultThresholdColorBands();
     void setDepthCursor(double depth, bool visible);
+    bool hasImage() const { return !m_image.isNull() && m_gateEnabled; }
+    QPair<double, double> displayDepthRange() const { return {m_gateStart, m_gateEnd}; }
+    QRectF imageTargetRect() const;
 
 signals:
     void depthHovered(double depth, bool visible);
@@ -144,7 +149,6 @@ protected:
     void leaveEvent(QEvent *event) override;
 
 private:
-    QRectF imageTargetRect() const;
     void rebuildColorTable();
     QColor thresholdBandColor(double value) const;
 
@@ -219,7 +223,10 @@ public:
     void resetView();
     void clear();
     void saveTo(QDataStream &out) const;
-    bool loadFrom(QDataStream &in);
+    bool loadFrom(QDataStream &in, quint32 sessionVersion, bool validateOnly = false);
+    bool hasImage() const { return !m_image.isNull() && m_usedColumns > 0 && m_gateEnabled; }
+    QPair<double, double> displayDepthRange() const { return {m_gateStart, m_gateEnd}; }
+    QRect imageTargetRect() const;
 
 signals:
     void columnClicked(int column, double depth);
@@ -261,7 +268,7 @@ private:
     double normalizedMagnitude(const ColumnData &column, int row) const;
     int sourceRowForDisplay(const ColumnData &column, int displayRow) const;
     int profileRow(const ColumnData &column, double *amplitude = nullptr) const;
-    QRect imageTargetRect() const;
+    bool loadSignedColumns(QDataStream &in, bool validateOnly);
     QRect visibleSourceRect() const;
 
     QImage m_image;
