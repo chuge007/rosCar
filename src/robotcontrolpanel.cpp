@@ -5527,7 +5527,7 @@ void RobotControlPanel::setupRemoteInput()
     {
         QSettings settings(remoteInputSettingsFile(), QSettings::IniFormat);
         m_remoteMapper->setTakeoverEnabled(
-            settings.value(QStringLiteral("takeover"), false).toBool());
+            settings.value(QStringLiteral("takeover"), true).toBool());
     }
 
     connect(m_remoteReader, &crawling::RemoteChannelReader::sampleReceived,
@@ -6400,7 +6400,7 @@ void RobotControlPanel::loadRemoteInputSettings()
     const QString platformId =
         settings.value(QStringLiteral("platform"), QStringLiteral("hc10pro")).toString();
     const QString port = settings.value(QStringLiteral("port")).toString().trimmed();
-    const bool takeover = settings.value(QStringLiteral("takeover"), false).toBool();
+    const bool takeover = settings.value(QStringLiteral("takeover"), true).toBool();
 
     m_remotePlatformId = platformId.isEmpty() ? QStringLiteral("hc10pro") : platformId;
     if (!port.isEmpty()) {
