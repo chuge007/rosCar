@@ -1918,12 +1918,12 @@ void RobotControlPanel::buildUi()
     manualLayout->addWidget(clampGroup);
 
     // 车体控制：滑块参数紧接「前架电机手动控制」下方。
-    // 纠偏四项在「启动自动纠偏」时下发，内侧轮最小比例随「保存并应用参数」写入底盘配置。
+    // 纠偏四项在「启动自动纠偏」时下发，内侧轮最小比例随「保存并应用纠偏参数」写入底盘配置。
     auto *vehicleControl = new QGroupBox(QStringLiteral("车体控制"));
     auto *vehicleControlLayout = new QVBoxLayout(vehicleControl);
     auto *vehicleControlHint = new QLabel(
         QStringLiteral("拖动滑块调整参数；"
-                       "内侧轮最小比例需点“保存并应用参数”后生效。"),
+                       "内侧轮最小比例需点“保存并应用纠偏参数”后生效。"),
         vehicleControl);
     vehicleControlHint->setObjectName(QStringLiteral("robotParamHint"));
     vehicleControlHint->setWordWrap(true);
@@ -1951,11 +1951,11 @@ void RobotControlPanel::buildUi()
                               QStringLiteral("内侧轮最小比例"),
                               QStringLiteral("调大转弯更稳；调小转弯更急"),
                               0, 1000, 3, 1000.0));
-    auto *applyParams = actionButton(QStringLiteral("保存并应用参数"), "primary");
+    auto *applyParams = actionButton(QStringLiteral("保存并应用纠偏参数"), "primary");
     applyParams->setMinimumHeight(30);
     applyParams->setMaximumHeight(32);
     applyParams->setToolTip(QStringLiteral(
-        "保存当前滑块参数；纠偏参数在启动自动纠偏时生效，底盘参数立即下发"));
+        "保存纠偏参数并连接底盘；纠偏参数在启动自动纠偏时生效，底盘参数立即下发"));
     connect(applyParams, &QPushButton::clicked,
             this, &RobotControlPanel::applyConfigurationSettings);
     auto *applyRow = new QHBoxLayout;
@@ -2748,7 +2748,7 @@ QWidget *RobotControlPanel::buildConfigurationPage()
     rightColumn->addWidget(logGroup);
 
     connect(save, &QPushButton::clicked, this, [this, configurationLocks] {
-        applyConfigurationSettings();
+        applyAllConfigurationSettings();
         for (QCheckBox *lock : configurationLocks)
             lock->setChecked(true);
     });
@@ -3302,6 +3302,16 @@ void RobotControlPanel::showProfileTemplateDialog()
 
 void RobotControlPanel::applyConfigurationSettings()
 {
+    applyConfigurationSettingsToHost(false);
+}
+
+void RobotControlPanel::applyAllConfigurationSettings()
+{
+    applyConfigurationSettingsToHost(true);
+}
+
+bool RobotControlPanel::applyConfigurationSettingsToHost(bool includeClampSettings)
+{
     const crawling::DriveSettings edited = settingsFromUi();
     const bool remoteMode = m_remoteSession && m_remoteLinkReady;
     const QString error = remoteMode ? edited.nonPortValidationError()
@@ -3309,7 +3319,7 @@ void RobotControlPanel::applyConfigurationSettings()
     if (!error.isEmpty()) {
         appendLog(error);
         QMessageBox::warning(this, QStringLiteral("配置无效"), error);
-        return;
+        return false;
     }
     saveSettings();
     if (m_remoteSession && m_remoteLinkReady &&
@@ -3323,10 +3333,22 @@ void RobotControlPanel::applyConfigurationSettings()
             QStringLiteral("robot.connect"),
             QJsonObject{{QStringLiteral("settings"),
                          pa1664::remote::driveSettingsToJson(m_settings)}});
-        appendLog(QStringLiteral("已把底盘参数下发到小车主机"));
+        if (includeClampSettings) {
+            // 前架参数不随 robot.connect 应用到夹爪控制器，另发「保存前架配置」
+            // 同一条 robot.clamp.settings.update 路径，让「保存并应用全部参数」
+            // 真正保存并应用全部小车配置（含前架电机）。
+            m_remoteSession->request(
+                QStringLiteral("robot.clamp.settings.update"),
+                QJsonObject{{QStringLiteral("settings"),
+                             pa1664::remote::driveSettingsToJson(m_settings)}});
+            appendLog(QStringLiteral("已把全部小车配置（含前架电机）下发到小车主机"));
+        } else {
+            appendLog(QStringLiteral("已把纠偏参数与底盘配置下发到小车主机"));
+        }
     } else if (m_connected) {
         connectConfiguredDevices();
     }
+    return true;
 }
 
 void RobotControlPanel::saveSettings()

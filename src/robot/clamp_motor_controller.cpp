@@ -50,6 +50,9 @@ ClampMotorController::ClampMotorController(QObject* parent) : QObject(parent) {
   pollTimer_ = new QTimer(this);
   pollTimer_->setInterval(50);
   connect(pollTimer_, &QTimer::timeout, this, &ClampMotorController::pollPositions);
+  zdtStallTimer_ = new QTimer(this);
+  zdtStallTimer_->setInterval(120);
+  connect(zdtStallTimer_, &QTimer::timeout, this, &ClampMotorController::pollZdtStall);
 }
 
 namespace {
@@ -153,6 +156,8 @@ void ClampMotorController::closePorts() {
   zdtRequestedPercent_.clear();
   zdtSpeedTickets_.clear();
   zdtReleaseTickets_.clear();
+  zdtSpeedActive_.clear();
+  if (zdtStallTimer_) zdtStallTimer_->stop();
   mwdBrakeReleased_.clear();
   mwdBrakeConfirmed_.clear();
   mwdBrakeQueryTickets_.clear();
@@ -209,6 +214,8 @@ void ClampMotorController::connectDevice() {
   zdtRequestedPercent_.clear();
   zdtSpeedTickets_.clear();
   zdtReleaseTickets_.clear();
+  zdtSpeedActive_.clear();
+  if (zdtStallTimer_) zdtStallTimer_->stop();
   mwdBrakeReleased_.clear();
   mwdBrakeConfirmed_.clear();
   mwdBrakeQueryTickets_.clear();
@@ -545,7 +552,11 @@ void ClampMotorController::onCanFrame(const QString& port, std::uint32_t id,
                          label + QStringLiteral("：RX ID=0x%1 DATA=F6 02 6B；电机已接收速度指令")
                              .arg(static_cast<qulonglong>(id), 0, 16));
         } else {
-          if (result == 0xE2 || result == 0xEE) zdtEnabledMotors_.remove(key);
+          if (result == 0xE2 || result == 0xEE) {
+            zdtEnabledMotors_.remove(key);
+            zdtSpeedActive_.remove(key);
+            if (zdtSpeedActive_.isEmpty() && zdtStallTimer_) zdtStallTimer_->stop();
+          }
           emit statusChanged(label + QStringLiteral("：电机速度应答 F6 %1（02 为接收正确；12/22 为状态，E2/EE 为错误）")
               .arg(result, 2, 16, QLatin1Char('0')));
         }
@@ -576,6 +587,47 @@ void ClampMotorController::onCanFrame(const QString& port, std::uint32_t id,
                   .arg(result, 2, 16, QLatin1Char('0')));
           emit statusChanged(label + QStringLiteral("：解除堵转保护应答异常 0E %1 6B（EE 为格式错误/命令不支持）")
               .arg(result, 2, 16, QLatin1Char('0')));
+        }
+      } else if (command == 0x3A && data.size() == 3) {
+        // 状态字 bit2=Cgi_TF（转速低且电流大但保护计时未满），bit3=Cgp_TF（已触发保护）。
+        // 运行中一旦看到 Cgi_TF 立即停，赶在驱动板锁存 Clogging Protect 前收手。
+        const quint8 flags = result;
+        const bool stallDetected = (flags & 0x04) != 0;
+        const bool protectionLatched = (flags & 0x08) != 0;
+        const int keyIndex = slot(axis, index);
+        const bool motionActive =
+            zdtSpeedActive_.contains(key) || moveTargets_.contains(keyIndex);
+        if ((stallDetected || protectionLatched) && motionActive) {
+          zdtSpeedActive_.remove(key);
+          movingPercent_.remove(keyIndex);
+          pendingSpeedPercent_.remove(keyIndex);
+          pendingSpeedTickets_.remove(keyIndex);
+          moveTargets_.remove(keyIndex);
+          moveDeadlines_.remove(keyIndex);
+          zdtRequestedPercent_.remove(key);
+          zdtSpeedTickets_.remove(key);
+          if (zdtSpeedActive_.isEmpty() && moveTargets_.isEmpty() && zdtStallTimer_)
+            zdtStallTimer_->stop();
+          const QString context = motorContext(motor, axis, index);
+          AppLogger::write(QStringLiteral("CLAMP.ZDT"),
+              QStringLiteral("event=stall_autostop %1 flag=0x%2 cgi_tf=%3 cgp_tf=%4")
+                  .arg(context).arg(flags, 2, 16, QLatin1Char('0'))
+                  .arg(stallDetected ? 1 : 0).arg(protectionLatched ? 1 : 0));
+          for (const auto& frame : ZdtCanProtocol::stopCommand(motor.motorId))
+            sendCanFrame(motor, frame.id, frame.data, true,
+                         context + QStringLiteral(" protocol=ZDT command=stall_autostop"));
+          if (!protectionLatched) {
+            emit statusChanged(label + QStringLiteral("：检测到无法前进，已自动停机（未触发驱动板报错，可直接反向点动）"));
+          } else {
+            // 轮询间隙里驱动板已锁存保护：自动解除并复位使能缓存，下一次给速度重新 F3 使能。
+            zdtEnabledMotors_.remove(key);
+            zdtEnablePending_.remove(key);
+            zdtReleaseTickets_.remove(key);
+            for (const auto& frame : ZdtCanProtocol::releaseStallCommand(motor.motorId))
+              sendCanFrame(motor, frame.id, frame.data, true,
+                           context + QStringLiteral(" protocol=ZDT command=stall_auto_release"));
+            emit statusChanged(label + QStringLiteral("：检测到无法前进，已自动停机并解除驱动板保护，无需清错可直接继续"));
+          }
         }
       }
     }
@@ -979,6 +1031,8 @@ bool ClampMotorController::sendMotorCommand(const ClampMotorSettings& motor,
     if (percent == 0) {
       zdtRequestedPercent_.remove(key);
       zdtSpeedTickets_.remove(key);
+      zdtSpeedActive_.remove(key);
+      if (zdtSpeedActive_.isEmpty() && zdtStallTimer_) zdtStallTimer_->stop();
       return sendFrames(ZdtCanProtocol::stopCommand(motor.motorId),
                         QStringLiteral("stop"));
     }
@@ -1028,10 +1082,14 @@ bool ClampMotorController::sendMotorCommand(const ClampMotorSettings& motor,
       // The adapter may have failed after accepting the enable frame. Force a
       // fresh enable on the next non-zero command rather than assuming state.
       zdtEnabledMotors_.remove(key);
+      zdtSpeedActive_.remove(key);
+      if (zdtSpeedActive_.isEmpty() && zdtStallTimer_) zdtStallTimer_->stop();
       AppLogger::error(QStringLiteral("CLAMP.ZDT"),
           QStringLiteral("event=speed_failed %1 signed_tenths_rpm=%2")
               .arg(context).arg(signedTenthsRpm));
     } else {
+      zdtSpeedActive_.insert(key);
+      if (zdtStallTimer_ && !zdtStallTimer_->isActive()) zdtStallTimer_->start();
       const auto frames = ZdtCanProtocol::speedCommand(motor.motorId, motor.zdtFirmware,
                                                         signedTenthsRpm, motor.zdtAcceleration);
       if (!frames.isEmpty())
@@ -1593,6 +1651,36 @@ void ClampMotorController::pollPositions() {
   for (const int key : keys) requestPosition(key / 1000, key % 1000);
 }
 
+void ClampMotorController::pollZdtStall() {
+  if (!connectionEnabled_) {
+    zdtSpeedActive_.clear();
+    if (zdtStallTimer_) zdtStallTimer_->stop();
+    return;
+  }
+  bool anyMotion = false;
+  for (int axis = 0; axis < 3; ++axis) {
+    for (int index = 0; index < settings_.clampMotors[axis].size(); ++index) {
+      const auto& motor = settings_.clampMotors[axis][index];
+      if (motor.communicationMode != ClampCommunicationMode::ZdtCan) continue;
+      const QString key = zdtMotorKey(motor, axis, index);
+      if (!zdtSpeedActive_.contains(key) &&
+          !moveTargets_.contains(slot(axis, index))) continue;
+      anyMotion = true;
+      const QString context = motorContext(motor, axis, index);
+      // 3A 6B：读取电机状态标志（bit2 Cgi_TF 堵转标志 / bit3 Cgp_TF 堵转保护）。
+      const auto frames =
+          ZdtCanProtocol::packetize(motor.motorId, QByteArray::fromHex("3A6B"));
+      for (const auto& frame : frames)
+        sendCanFrame(motor, frame.id, frame.data, true,
+                     context + QStringLiteral(" protocol=ZDT command=read_status"));
+    }
+  }
+  if (!anyMotion) {
+    zdtSpeedActive_.clear();
+    if (zdtStallTimer_) zdtStallTimer_->stop();
+  }
+}
+
 void ClampMotorController::moveToPosition(int axis, int index, double targetDegrees) {
   if (QThread::currentThread() != thread()) {
     QMetaObject::invokeMethod(
@@ -1732,6 +1820,9 @@ void ClampMotorController::sendPositionCommand(int axis, int index, double targe
   const int key = slot(axis, index);
   moveTargets_.insert(key, targetDegrees);
   moveDeadlines_.insert(key, QDateTime::currentMSecsSinceEpoch() + 30000);
+  if (motor.communicationMode == ClampCommunicationMode::ZdtCan &&
+      zdtStallTimer_ && !zdtStallTimer_->isActive())
+    zdtStallTimer_->start();
   if (!pollTimer_->isActive()) pollTimer_->start();
   emit statusChanged(QStringLiteral("%1：定位到 %2°").arg(context).arg(targetDegrees, 0, 'f', 2));
 }

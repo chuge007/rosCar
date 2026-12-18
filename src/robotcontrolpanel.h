@@ -278,6 +278,8 @@ private:
                                           int minimum, int maximum, int decimals,
                                           double scale);
     void applyConfigurationSettings();
+    void applyAllConfigurationSettings();
+    bool applyConfigurationSettingsToHost(bool includeClampSettings);
 
     crawling::SynchronizedDriveController *m_controller = nullptr;
     pa1664::remote::RemoteWorkbenchSession *m_remoteSession = nullptr;

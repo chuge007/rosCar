@@ -99,6 +99,9 @@ class ClampMotorController final : public QObject {
   bool sendPositionQuery(const ClampMotorSettings& motor, int axis, int index,
                          const QString& context, const QString& suffix = {});
   void pollPositions();
+  // ZDT 速度模式运行中轮询状态字，检测到卡阻趋势/堵转保护时自动停机，
+  // 赶在驱动板锁存 Clogging Protect 前处理，用户无需清错即可继续运动。
+  void pollZdtStall();
   void sendPositionCommand(int axis, int index, double targetDegrees);
   QHash<int, double> positions_;
   QHash<int, int> positionQueryTickets_;
@@ -110,6 +113,7 @@ class ClampMotorController final : public QObject {
   QHash<int, double> moveTargets_;
   QHash<int, qint64> moveDeadlines_;
   QTimer* pollTimer_ = nullptr;
+  QTimer* zdtStallTimer_ = nullptr;
   QHash<QString, QSerialPort*> ports_;
   QHash<QString, CandleCanAdapter*> candlePorts_;
   QHash<QString, PcanCanAdapter*> pcanPorts_;
@@ -120,6 +124,8 @@ class ClampMotorController final : public QObject {
   QHash<QString, int> zdtSpeedTickets_;
   // 解除堵转保护（0x0E 0x52 6B）的待应答凭据：收到 0x0E 应答或重发超时后清除。
   QHash<QString, int> zdtReleaseTickets_;
+  // 当前处于 ZDT 速度模式运动中的电机 key，用于卡阻轮询与自动停机。
+  QSet<QString> zdtSpeedActive_;
   QHash<QString, bool> mwdBrakeReleased_;
   QHash<QString, bool> mwdBrakeConfirmed_;
   QHash<QString, int> mwdBrakeQueryTickets_;
